@@ -119,6 +119,10 @@ class PCMPlaybackProcessor extends AudioWorkletProcessor {
     this.fracPos = 0;
     this.lastPlayedSample = 0;
 
+    // Jitter pre-buffer (~80ms @ 24kHz = 1920 samples) prevents choppy packet-gap stuttering
+    this.prebufferThreshold = 1920;
+    this.isBuffering = true;
+
     // Telemetry throttling for UI visualizer (~20fps)
     this.framesSinceReport = 0;
     this.rmsAccum = 0;
@@ -129,6 +133,12 @@ class PCMPlaybackProcessor extends AudioWorkletProcessor {
       const msg = event.data;
       if (msg === "interrupt" || (msg && msg.type === "interrupt")) {
         this.clearBuffer();
+        return;
+      }
+      if (msg === "drain" || (msg && msg.type === "drain")) {
+        if (this.available > 0) {
+          this.isBuffering = false;
+        }
         return;
       }
 
@@ -152,6 +162,7 @@ class PCMPlaybackProcessor extends AudioWorkletProcessor {
     this.available = 0;
     this.fracPos = 0;
     this.lastPlayedSample = 0;
+    this.isBuffering = true;
     if (this.wasPlaying) {
       this.wasPlaying = false;
       this.port.postMessage({ type: "playback-state", playing: false, rms: 0 });
@@ -187,6 +198,10 @@ class PCMPlaybackProcessor extends AudioWorkletProcessor {
     }
     this.writePos = (this.writePos + len) % this.capacity;
     this.available += len;
+
+    if (this.isBuffering && this.available >= this.prebufferThreshold) {
+      this.isBuffering = false;
+    }
   }
 
   peekSample(offset) {
@@ -210,7 +225,12 @@ class PCMPlaybackProcessor extends AudioWorkletProcessor {
 
     const channel = output[0];
     const len = channel.length;
-    const isPlayingNow = this.available > 0;
+
+    if (this.available === 0) {
+      this.isBuffering = true;
+    }
+
+    const isPlayingNow = !this.isBuffering && this.available > 0;
 
     if (!isPlayingNow) {
       channel.fill(0);

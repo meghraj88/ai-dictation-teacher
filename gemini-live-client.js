@@ -174,16 +174,10 @@ export class AudioStreamer {
     this.highPassFilter.type = "highpass";
     this.highPassFilter.frequency.value = 100;
 
-    // Gentle mic boost (2.2x) + compressor so quiet mobile mics reliably trigger Gemini VAD
+    // Clean natural mic gain (1.15x) without compressor noise pumping; supports echo ducking
+    this.baseGain = 1.15;
     this.micGainNode = this.audioContext.createGain();
-    this.micGainNode.gain.value = 2.2;
-
-    this.compressorNode = this.audioContext.createDynamicsCompressor();
-    this.compressorNode.threshold.value = -18;
-    this.compressorNode.knee.value = 12;
-    this.compressorNode.ratio.value = 4;
-    this.compressorNode.attack.value = 0.005;
-    this.compressorNode.release.value = 0.1;
+    this.micGainNode.gain.value = this.baseGain;
 
     // Route through a 0-gain node to destination so WebKit/Safari/Android always pulls process()
     this.silentGain = this.audioContext.createGain();
@@ -191,14 +185,23 @@ export class AudioStreamer {
 
     this.sourceNode.connect(this.highPassFilter);
     this.highPassFilter.connect(this.micGainNode);
-    this.micGainNode.connect(this.compressorNode);
-    this.compressorNode.connect(this.workletNode);
+    this.micGainNode.connect(this.workletNode);
     this.workletNode.connect(this.silentGain);
     this.silentGain.connect(this.audioContext.destination);
 
     this.workletNode.port.postMessage({ muted: this.isMuted });
     this.isStreaming = true;
     return true;
+  }
+
+  setEchoDucking(duck) {
+    if (!this.micGainNode || !this.audioContext) return;
+    const target = duck ? 0.22 : this.baseGain;
+    this.micGainNode.gain.setTargetAtTime(
+      target,
+      this.audioContext.currentTime,
+      duck ? 0.02 : 0.06
+    );
   }
 
   setMuted(muted) {
@@ -243,15 +246,6 @@ export class AudioStreamer {
         // Ignore
       }
       this.micGainNode = null;
-    }
-
-    if (this.compressorNode) {
-      try {
-        this.compressorNode.disconnect();
-      } catch {
-        // Ignore
-      }
-      this.compressorNode = null;
     }
 
     if (this.workletNode) {
@@ -398,6 +392,12 @@ export class AudioPlayer {
     }
     if (this.onPlaybackState) {
       this.onPlaybackState(false, 0);
+    }
+  }
+
+  drain() {
+    if (this.workletNode) {
+      this.workletNode.port.postMessage("drain");
     }
   }
 

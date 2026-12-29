@@ -120,7 +120,7 @@ const state = {
   model: localStorage.getItem(STORAGE_KEYS.MODEL) || "gemini-4-live",
   voiceName: localStorage.getItem(STORAGE_KEYS.VOICE) || "Aoede",
   vadSilenceMs: Number(localStorage.getItem(STORAGE_KEYS.VAD_SILENCE) || 600),
-  audioMode: localStorage.getItem(STORAGE_KEYS.AUDIO_MODE) || "earphone",
+  audioMode: localStorage.getItem(STORAGE_KEYS.AUDIO_MODE) || "speaker",
   readyChime: localStorage.getItem(STORAGE_KEYS.READY_CHIME) !== "false",
   isConnected: false,
   isConnecting: false,
@@ -786,10 +786,19 @@ async function startSession() {
     acquireWakeLock();
 
     // 1. Initialize & resume AudioPlayer on the shared AudioContext
+    let turnFinishedAwaitingChime = false;
     if (!audioPlayer) {
       audioPlayer = new AudioPlayer((playing, rms) => {
+        const wasPlaying = state.teacherSpeaking;
         state.teacherSpeaking = playing;
         state.teacherRms = rms;
+        if (audioStreamer && state.audioMode === "speaker") {
+          audioStreamer.setEchoDucking(playing);
+        }
+        if (wasPlaying && !playing && turnFinishedAwaitingChime && !state.isPaused) {
+          turnFinishedAwaitingChime = false;
+          playReadyChime();
+        }
         updateVisualizerActivity();
       });
     }
@@ -819,6 +828,7 @@ async function startSession() {
     }
     await audioStreamer.start(null, sharedAudioContext);
     audioStreamer.setMuted(state.isMuted);
+    audioStreamer.setEchoDucking(false);
 
     const hwKhz = Math.round(sharedAudioContext.sampleRate / 1000);
     el.audioRouteChip.textContent = `Mic ${hwKhz}k→16k • Spk 24k→${hwKhz}k`;
@@ -836,6 +846,7 @@ async function startSession() {
       },
       onSetupComplete: () => {
         sessionReadyAt = Date.now();
+        turnFinishedAwaitingChime = false;
         state.isConnecting = false;
         state.isConnected = true;
         updateControlsEnabled();
@@ -864,6 +875,7 @@ async function startSession() {
       },
       onAudio: (base64PCM) => {
         lastServerResponseAt = Date.now();
+        turnFinishedAwaitingChime = false;
         if (pendingCommandTimer) {
           clearTimeout(pendingCommandTimer);
           pendingCommandTimer = null;
@@ -894,9 +906,13 @@ async function startSession() {
       },
       onInterrupted: () => {
         lastServerResponseAt = Date.now();
+        turnFinishedAwaitingChime = false;
         // Immediate barge-in flush: clear ring buffer instantly
         if (audioPlayer) {
           audioPlayer.interrupt();
+        }
+        if (audioStreamer) {
+          audioStreamer.setEchoDucking(false);
         }
         state.teacherSpeaking = false;
         state.teacherRms = 0;
@@ -907,8 +923,15 @@ async function startSession() {
         finalizeOpenTranscripts();
         updateVisualizerActivity();
         updatePacketStats();
+        if (audioPlayer) {
+          audioPlayer.drain();
+        }
         if (!state.isPaused) {
-          playReadyChime();
+          if (!state.teacherSpeaking) {
+            playReadyChime();
+          } else {
+            turnFinishedAwaitingChime = true;
+          }
         }
       },
       onGoAway: () => {
