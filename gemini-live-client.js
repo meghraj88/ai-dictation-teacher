@@ -436,7 +436,8 @@ export class GeminiLiveClient {
     this.apiKey = (options.apiKey || "").trim();
     this.model = options.model || "gemini-4-live";
     this.voiceName = options.voiceName || "Aoede";
-    this.silenceDurationMs = Number(options.silenceDurationMs || 1200);
+    this.silenceDurationMs = Number(options.silenceDurationMs || 600);
+    this.audioMode = options.audioMode === "speaker" ? "speaker" : "earphone";
     this.systemInstruction =
       options.systemInstruction || TEACHER_SYSTEM_INSTRUCTION;
     this.initialNotes = options.initialNotes || "";
@@ -649,7 +650,10 @@ export class GeminiLiveClient {
             disabled: false,
             silenceDurationMs: this.silenceDurationMs,
             prefixPaddingMs: 300,
-            startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+            startOfSpeechSensitivity:
+              this.audioMode === "speaker"
+                ? "START_SENSITIVITY_LOW"
+                : "START_SENSITIVITY_HIGH",
             endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
           },
           activityHandling: "START_OF_ACTIVITY_INTERRUPTS",
@@ -881,7 +885,7 @@ export class GeminiLiveClient {
   /**
    * Inject pasted study notes via clientContent (turnComplete: true)
    */
-  sendNotesToTeacher(notesText) {
+  sendNotesToTeacher(notesText, startPhraseNum = 1, phrases = null) {
     const clean = (notesText || "").trim();
     if (!clean) return false;
 
@@ -890,12 +894,18 @@ export class GeminiLiveClient {
       return false;
     }
 
+    const formattedNotes =
+      Array.isArray(phrases) && phrases.length > 0
+        ? phrases.map((p, idx) => `[${idx + 1}] ${p}`).join("\n")
+        : clean;
+
     const prompt = [
-      "Student pasted their chapter/study notes below.",
-      "Acknowledge briefly in 1 short warm sentence (e.g. 'Chalo shuru karte hain, apni copy taiyar rakho.') and immediately dictate ONLY the first short phrase (around 6-10 words), then stop silently and wait for the student to say 'haan', 'aage', 'next', or 'ho gaya'.",
+      "Student provided their numbered study notes below.",
+      `Acknowledge briefly in 1 short warm sentence (e.g. 'Chalo shuru karte hain, apni copy taiyar rakho.') and immediately dictate ONLY phrase [${startPhraseNum}] (around 6-10 words), then stop silently and wait for the student to say 'haan', 'aage', 'next', or 'ho gaya'.`,
+      "When the student says next/haan/aage, dictate the very next numbered phrase one by one and pause after each.",
       "",
       "--- STUDY NOTES ---",
-      clean,
+      formattedNotes,
     ].join("\n");
 
     return this._sendJson({
@@ -945,4 +955,60 @@ export class GeminiLiveClient {
     this.connected = false;
     this.setupComplete = false;
   }
+}
+
+/**
+ * Extract printed or handwritten study notes from an image via Gemini 2.5 Flash
+ */
+export async function extractNotesFromImageBase64(
+  apiKey,
+  base64Jpeg,
+  mimeType = "image/jpeg"
+) {
+  const key = (apiKey || "").trim();
+  if (!key) {
+    throw new Error("Please add your Gemini API Key in Settings to scan photos.");
+  }
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+      key
+    )}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              {
+                text: "Transcribe all readable study notes, textbook paragraphs, or handwritten notebook text from this image accurately. Preserve the original language (English, Hindi, or Hinglish) and clean line breaks. Output ONLY the extracted study text with no extra commentary or markdown fences.",
+              },
+              {
+                inlineData: {
+                  mimeType,
+                  data: base64Jpeg,
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    }
+  );
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Photo scan failed (${res.status}): ${errText}`);
+  }
+
+  const data = await res.json();
+  const text =
+    data?.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text || "")
+      .join("\n")
+      .trim() || "";
+  if (!text) {
+    throw new Error("No readable text found in this photo.");
+  }
+  return text;
 }

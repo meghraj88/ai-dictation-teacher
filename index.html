@@ -60,7 +60,10 @@
         <section class="card stage-card" aria-label="Live Full-Duplex Stage">
           <div class="stage-meta">
             <span class="meta-chip mono" id="activeModelChip">gemini-4-live</span>
-            <span class="meta-chip" id="audioRouteChip">16kHz Mic • 24kHz Audio</span>
+            <div class="stage-meta-right">
+              <span class="meta-chip meta-chip-awake" id="wakeLockChip" hidden>Screen Awake</span>
+              <span class="meta-chip" id="audioRouteChip">16kHz Mic • 24kHz Audio</span>
+            </div>
           </div>
 
           <div class="visualizer-stage" id="visualizerStage" data-activity="idle">
@@ -211,8 +214,16 @@
             </div>
           </div>
 
-          <!-- Google Lens Scan & Clipboard Paste Bar -->
+          <!-- Camera OCR, Google Lens & Clipboard Paste Bar -->
           <div class="scan-toolbar">
+            <input type="file" id="cameraOcrInput" accept="image/*" capture="environment" hidden />
+            <button type="button" class="btn btn-primary btn-sm" id="cameraOcrBtn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                <circle cx="12" cy="13" r="4"/>
+              </svg>
+              <span id="cameraOcrLabel">Photo Scan (OCR)</span>
+            </button>
             <a
               href="https://lens.google.com/"
               target="_blank"
@@ -220,28 +231,33 @@
               class="btn btn-lens btn-sm"
               id="googleLensBtn"
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
-                <circle cx="12" cy="13" r="4"/>
-              </svg>
-              <span>Scan with Google Lens</span>
+              <span>Google Lens</span>
             </a>
             <button type="button" class="btn btn-outline btn-sm" id="pasteNotesBtn">
-              Paste Scanned Text
+              Paste Text
             </button>
           </div>
 
           <p class="notes-helper">
-            Scan notebook/book pages with <strong>Google Lens</strong>, copy the text, and tap <strong>Paste Scanned Text</strong> — or paste notes manually below.
+            Snap a book/notebook page with <strong>Photo Scan (OCR)</strong>, or copy via <strong>Google Lens</strong> &amp; tap <strong>Paste Text</strong>.
           </p>
 
           <div class="notebook-wrapper">
             <textarea
               id="notesInput"
               class="notebook-textarea"
-              rows="12"
+              rows="10"
               placeholder="Paste your chapter or study notes here...&#10;&#10;Example:&#10;Photosynthesis is the process by which green plants prepare their own food using sunlight, water, and carbon dioxide. Chlorophyll present in leaves traps solar energy..."
             ></textarea>
+          </div>
+
+          <!-- Line-by-Line Dictation Phrase Tracker -->
+          <div class="phrase-tracker" id="phraseTracker">
+            <div class="phrase-tracker-header">
+              <span class="phrase-tracker-title">Line-by-Line Progress</span>
+              <span class="badge-subtle mono" id="lineProgressBadge">Line 0 / 0</span>
+            </div>
+            <div class="phrase-list" id="phraseList"></div>
           </div>
 
           <div class="notes-footer">
@@ -294,7 +310,8 @@
             <button type="button" class="text-btn" id="toggleKeyVisibilityBtn">Show</button>
           </div>
           <small class="field-hint">
-            Stored locally in <code>localStorage</code>. Get a key in Google AI Studio.
+            Stored locally in <code>localStorage</code>.
+            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Get a free key in Google AI Studio →</a>
           </small>
         </div>
 
@@ -327,6 +344,24 @@
               <option value="900">Balanced (900ms)</option>
               <option value="1400">Patient (1400ms)</option>
             </select>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="audioModeSelect">Audio Output Mode</label>
+            <select id="audioModeSelect">
+              <option value="earphone" selected>Earphones / Headset (Fast Barge-in)</option>
+              <option value="speaker">Phone Speaker (Echo Guard)</option>
+            </select>
+          </div>
+
+          <div class="field field-checkbox">
+            <label class="checkbox-label" for="readyChimeCheck">
+              <input type="checkbox" id="readyChimeCheck" checked />
+              <span>Soft ready chime when waiting</span>
+            </label>
+            <small class="field-hint">Plays a gentle tone after each phrase.</small>
           </div>
         </div>
 

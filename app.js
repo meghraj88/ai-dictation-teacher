@@ -4,6 +4,7 @@ import {
   GeminiLiveClient,
   MODEL_CATALOG,
   createSharedAudioContext,
+  extractNotesFromImageBase64,
 } from "./gemini-live-client.js";
 
 const STORAGE_KEYS = {
@@ -11,6 +12,8 @@ const STORAGE_KEYS = {
   MODEL: "ai_dictation_teacher_model",
   VOICE: "ai_dictation_teacher_voice",
   VAD_SILENCE: "ai_dictation_teacher_vad_ms",
+  AUDIO_MODE: "ai_dictation_teacher_audio_mode",
+  READY_CHIME: "ai_dictation_teacher_ready_chime",
   NOTES: "ai_dictation_teacher_notes",
 };
 
@@ -40,6 +43,7 @@ const el = {
   statusPill: document.getElementById("statusPill"),
   statusText: document.getElementById("statusText"),
   activeModelChip: document.getElementById("activeModelChip"),
+  wakeLockChip: document.getElementById("wakeLockChip"),
   audioRouteChip: document.getElementById("audioRouteChip"),
   apiKeyBanner: document.getElementById("apiKeyBanner"),
   bannerAddKeyBtn: document.getElementById("bannerAddKeyBtn"),
@@ -52,6 +56,8 @@ const el = {
   modelSelect: document.getElementById("modelSelect"),
   voiceSelect: document.getElementById("voiceSelect"),
   vadSilenceSelect: document.getElementById("vadSilenceSelect"),
+  audioModeSelect: document.getElementById("audioModeSelect"),
+  readyChimeCheck: document.getElementById("readyChimeCheck"),
   clearKeyBtn: document.getElementById("clearKeyBtn"),
   visualizerStage: document.getElementById("visualizerStage"),
   audioCanvas: document.getElementById("audioCanvas"),
@@ -82,10 +88,15 @@ const el = {
   askTeacherForm: document.getElementById("askTeacherForm"),
   askTeacherInput: document.getElementById("askTeacherInput"),
   askTeacherBtn: document.getElementById("askTeacherBtn"),
+  cameraOcrInput: document.getElementById("cameraOcrInput"),
+  cameraOcrBtn: document.getElementById("cameraOcrBtn"),
+  cameraOcrLabel: document.getElementById("cameraOcrLabel"),
   googleLensBtn: document.getElementById("googleLensBtn"),
   pasteNotesBtn: document.getElementById("pasteNotesBtn"),
   notesInput: document.getElementById("notesInput"),
   notesStats: document.getElementById("notesStats"),
+  lineProgressBadge: document.getElementById("lineProgressBadge"),
+  phraseList: document.getElementById("phraseList"),
   loadSampleBtn: document.getElementById("loadSampleBtn"),
   clearNotesBtn: document.getElementById("clearNotesBtn"),
   volumeSlider: document.getElementById("volumeSlider"),
@@ -100,6 +111,8 @@ const state = {
   model: localStorage.getItem(STORAGE_KEYS.MODEL) || "gemini-4-live",
   voiceName: localStorage.getItem(STORAGE_KEYS.VOICE) || "Aoede",
   vadSilenceMs: Number(localStorage.getItem(STORAGE_KEYS.VAD_SILENCE) || 600),
+  audioMode: localStorage.getItem(STORAGE_KEYS.AUDIO_MODE) || "earphone",
+  readyChime: localStorage.getItem(STORAGE_KEYS.READY_CHIME) !== "false",
   isConnected: false,
   isConnecting: false,
   isMuted: false,
@@ -113,13 +126,159 @@ const state = {
   activeTeacherEl: null,
   activeStudentEl: null,
   lastCompletedPhrase: "",
+  phrases: [],
+  currentPhraseIndex: 0,
 };
 
 let client = null;
 let sharedAudioContext = null;
 let audioStreamer = null;
 let audioPlayer = null;
+let wakeLockSentinel = null;
 let visualizerPhase = 0;
+
+// -------------------- Screen Wake Lock --------------------
+async function acquireWakeLock() {
+  if (!("wakeLock" in navigator) || wakeLockSentinel) return;
+  try {
+    wakeLockSentinel = await navigator.wakeLock.request("screen");
+    el.wakeLockChip.hidden = false;
+    wakeLockSentinel.addEventListener("release", () => {
+      wakeLockSentinel = null;
+      el.wakeLockChip.hidden = true;
+    });
+  } catch {
+    el.wakeLockChip.hidden = true;
+  }
+}
+
+function releaseWakeLock() {
+  if (wakeLockSentinel) {
+    const sentinel = wakeLockSentinel;
+    wakeLockSentinel = null;
+    sentinel.release().catch(() => {});
+  }
+  el.wakeLockChip.hidden = true;
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && state.isConnected) {
+    acquireWakeLock();
+  }
+});
+
+// -------------------- Ready Chime --------------------
+function playReadyChime() {
+  if (!state.readyChime || !sharedAudioContext || sharedAudioContext.state !== "running") {
+    return;
+  }
+  try {
+    const now = sharedAudioContext.currentTime;
+    const osc = sharedAudioContext.createOscillator();
+    const gain = sharedAudioContext.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(660, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.09);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.045, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    osc.connect(gain);
+    gain.connect(sharedAudioContext.destination);
+    osc.start(now);
+    osc.stop(now + 0.17);
+  } catch {
+    // Ignore audio chime failure
+  }
+}
+
+// -------------------- Line-by-Line Phrase Tracker --------------------
+function buildDictationPhrases(rawText) {
+  const clean = (rawText || "").replace(/\r\n/g, "\n").trim();
+  if (!clean) return [];
+
+  const sentences = clean
+    .split(/(?<=[.!?।])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const chunks = [];
+  for (const sentence of sentences) {
+    const words = sentence.split(/\s+/);
+    if (words.length <= 10) {
+      chunks.push(sentence);
+    } else {
+      for (let i = 0; i < words.length; i += 8) {
+        const part = words.slice(i, i + 8).join(" ");
+        if (part) chunks.push(part);
+      }
+    }
+  }
+  return chunks;
+}
+
+function renderPhraseTracker() {
+  const total = state.phrases.length;
+  if (total === 0) {
+    el.lineProgressBadge.textContent = "Line 0 / 0";
+    el.phraseList.innerHTML =
+      '<div class="transcript-empty">Paste or scan study notes above to generate line-by-line checkpoints.</div>';
+    return;
+  }
+
+  const clampedIdx = Math.max(0, Math.min(state.currentPhraseIndex, total - 1));
+  state.currentPhraseIndex = clampedIdx;
+  el.lineProgressBadge.textContent = `Line ${clampedIdx + 1} / ${total}`;
+
+  el.phraseList.innerHTML = "";
+  state.phrases.forEach((phrase, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "phrase-pill";
+    if (idx < clampedIdx) btn.classList.add("is-done");
+    if (idx === clampedIdx) btn.classList.add("is-active");
+    btn.innerHTML = `<span class="phrase-num">[${idx + 1}]</span><span></span>`;
+    btn.querySelector("span:last-child").textContent = phrase;
+    btn.addEventListener("click", () => jumpToPhrase(idx));
+    el.phraseList.appendChild(btn);
+  });
+
+  const activeEl = el.phraseList.querySelector(".phrase-pill.is-active");
+  if (activeEl) {
+    activeEl.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function jumpToPhrase(idx) {
+  if (idx < 0 || idx >= state.phrases.length) return;
+  state.currentPhraseIndex = idx;
+  renderPhraseTracker();
+
+  if (!client || !client.connected) {
+    showToast(`Selected Line ${idx + 1} — start session to dictate from here.`);
+    return;
+  }
+  if (MODEL_CATALOG[state.model]?.supportsClientContent === false) {
+    showToast("Restart session to jump lines in Duplex 1 mode.", true);
+    return;
+  }
+  if (audioPlayer) audioPlayer.interrupt();
+  state.isPaused = false;
+  updateControlsEnabled();
+  updateVisualizerActivity();
+  const targetText = state.phrases[idx];
+  client.sendCommand(
+    `Jump directly to phrase [${idx + 1}]: "${targetText}". Dictate ONLY that phrase slowly now, then pause silently.`
+  );
+  showToast(`Jumped to Line ${idx + 1}`);
+}
+
+function advancePhraseTracker() {
+  if (state.phrases.length === 0) return;
+  if (state.currentPhraseIndex < state.phrases.length - 1) {
+    state.currentPhraseIndex++;
+    renderPhraseTracker();
+  }
+}
 
 // -------------------- Helpers --------------------
 function showToast(message, isError = false) {
@@ -137,6 +296,12 @@ function updateNotesStats() {
   const words = text ? text.split(/\s+/).length : 0;
   el.notesStats.textContent = `${words} ${words === 1 ? "word" : "words"}`;
   localStorage.setItem(STORAGE_KEYS.NOTES, el.notesInput.value);
+
+  state.phrases = buildDictationPhrases(el.notesInput.value);
+  if (state.currentPhraseIndex >= state.phrases.length) {
+    state.currentPhraseIndex = 0;
+  }
+  renderPhraseTracker();
 }
 
 function syncSettingsUI() {
@@ -149,8 +314,12 @@ function syncSettingsUI() {
     : "600";
   state.vadSilenceMs = Number(vadStr);
   el.vadSilenceSelect.value = vadStr;
+  el.audioModeSelect.value = state.audioMode === "speaker" ? "speaker" : "earphone";
+  el.readyChimeCheck.checked = Boolean(state.readyChime);
 
   el.activeModelChip.textContent = state.model;
+  el.vadStatusChip.textContent =
+    state.audioMode === "speaker" ? "Barge-in: Speaker Guard" : "Barge-in: High";
   el.apiKeyBanner.hidden = Boolean(state.apiKey.trim());
   el.duplexHint.hidden = state.model !== "gemini-live-duplex-1";
 }
@@ -403,6 +572,8 @@ let lastServerResponseAt = 0;
 let speechRecognition = null;
 let pendingCommandTimer = null;
 let lastFallbackCmdAt = 0;
+let userRequestedStop = false;
+let reconnectAttempts = 0;
 
 function matchVoiceCommand(transcript) {
   const t = (transcript || "").toLowerCase().trim();
@@ -539,6 +710,7 @@ function startVoiceCommandAssist() {
           updateVisualizerActivity();
         } else if (cmd.id === "next" || cmd.id === "resume") {
           state.isPaused = false;
+          if (cmd.id === "next") advancePhraseTracker();
           updateControlsEnabled();
           updateVisualizerActivity();
         }
@@ -599,6 +771,9 @@ async function startSession() {
       sharedAudioContext.resume().catch(() => {});
     }
 
+    // Acquire Screen Wake Lock so phone doesn't sleep while student writes
+    acquireWakeLock();
+
     // 1. Initialize & resume AudioPlayer on the shared AudioContext
     if (!audioPlayer) {
       audioPlayer = new AudioPlayer((playing, rms) => {
@@ -643,6 +818,7 @@ async function startSession() {
       model: state.model,
       voiceName: state.voiceName,
       silenceDurationMs: state.vadSilenceMs,
+      audioMode: state.audioMode,
       initialNotes: el.notesInput.value,
       onStatusChange: (s) => {
         if (s === "connecting") setStatus("connecting", "Connecting…");
@@ -658,8 +834,14 @@ async function startSession() {
 
         const notes = el.notesInput.value.trim();
         if (notes && MODEL_CATALOG[state.model]?.supportsClientContent !== false) {
-          client.sendNotesToTeacher(notes);
-          showToast("Connected! Notes sent to teacher.");
+          client.sendNotesToTeacher(
+            notes,
+            state.currentPhraseIndex + 1,
+            state.phrases
+          );
+          showToast(
+            `Connected! Starting from Line ${state.currentPhraseIndex + 1}.`
+          );
         } else if (MODEL_CATALOG[state.model]?.supportsClientContent !== false) {
           client.sendCommand(
             "Namaste Teacher! Greet me briefly in 1 short sentence and ask me to paste my notes or ask any question."
@@ -692,6 +874,12 @@ async function startSession() {
       },
       onInputTranscription: ({ text, finished }) => {
         appendOrUpdateTranscript("student", text, finished);
+        if (
+          finished &&
+          /\b(next|aage|age|haan|han|ho gaya|hogaya)\b/i.test(text || "")
+        ) {
+          advancePhraseTracker();
+        }
       },
       onInterrupted: () => {
         lastServerResponseAt = Date.now();
@@ -708,9 +896,22 @@ async function startSession() {
         finalizeOpenTranscripts();
         updateVisualizerActivity();
         updatePacketStats();
+        if (!state.isPaused) {
+          playReadyChime();
+        }
       },
       onGoAway: () => {
-        showToast("Session nearing server timeout — reconnect anytime.", false);
+        showToast(
+          "Refreshing 10-min session seamlessly from your current line…",
+          false
+        );
+        userRequestedStop = false;
+        setTimeout(() => {
+          if (state.isConnected && !userRequestedStop) {
+            teardownSession(true, true);
+            startSession();
+          }
+        }, 400);
       },
       onError: (err) => {
         console.error("Gemini Live Error:", err);
@@ -719,16 +920,35 @@ async function startSession() {
         showToast(msg, true);
       },
       onClose: (info) => {
+        const shouldAutoReconnect =
+          !userRequestedStop &&
+          info &&
+          info.code &&
+          info.code !== 1000 &&
+          info.code !== 1008 &&
+          reconnectAttempts < 2;
         if (info && info.code && info.code !== 1000) {
           showSessionError(
             `Disconnected (code ${info.code}${info.reason ? `: ${info.reason}` : ""})`
           );
         }
-        teardownSession(false);
+        teardownSession(false, shouldAutoReconnect);
+        if (shouldAutoReconnect) {
+          reconnectAttempts++;
+          showToast(
+            `Network dropped — reconnecting at Line ${state.currentPhraseIndex + 1}…`
+          );
+          setTimeout(() => {
+            if (!userRequestedStop && !state.isConnected && !state.isConnecting) {
+              startSession();
+            }
+          }, 1200);
+        }
       },
     });
 
     await client.connect();
+    reconnectAttempts = 0;
   } catch (err) {
     console.error("Failed to start session:", err);
     const msg = err.message || "Could not start session";
@@ -738,8 +958,11 @@ async function startSession() {
   }
 }
 
-function teardownSession(closeSocket = true) {
+function teardownSession(closeSocket = true, preserveReconnect = false) {
   stopVoiceCommandAssist();
+  if (!preserveReconnect) {
+    releaseWakeLock();
+  }
   state.isConnecting = false;
   state.isConnected = false;
   state.isPaused = false;
@@ -764,6 +987,35 @@ function teardownSession(closeSocket = true) {
   updateVisualizerActivity();
 }
 
+// -------------------- Camera Photo OCR --------------------
+function resizeImageFileToBase64(file, maxDim = 1600) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read selected image."));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image file."));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+        resolve(dataUrl.split(",")[1]);
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 // -------------------- Modal Controls --------------------
 function openSettings() {
   syncSettingsUI();
@@ -779,9 +1031,13 @@ function closeSettings() {
 el.sessionToggleBtn.addEventListener("click", () => {
   if (state.isConnecting) return;
   if (state.isConnected) {
+    userRequestedStop = true;
+    reconnectAttempts = 0;
     teardownSession(true);
     showToast("Session ended.");
   } else {
+    userRequestedStop = false;
+    reconnectAttempts = 0;
     startSession();
   }
 });
@@ -814,7 +1070,9 @@ el.sendNotesBtn.addEventListener("click", () => {
   if (audioPlayer) {
     audioPlayer.interrupt();
   }
-  const ok = client.sendNotesToTeacher(notes);
+  state.currentPhraseIndex = 0;
+  renderPhraseTracker();
+  const ok = client.sendNotesToTeacher(notes, 1, state.phrases);
   if (ok) {
     showToast("Notes sent to teacher!");
   } else {
@@ -833,6 +1091,40 @@ el.askTeacherForm.addEventListener("submit", (e) => {
   appendOrUpdateTranscript("student", query, true);
   client.sendCommand(query);
   el.askTeacherInput.value = "";
+});
+
+// In-App Photo Scan (OCR)
+el.cameraOcrBtn.addEventListener("click", () => {
+  if (!state.apiKey.trim()) {
+    openSettings();
+    showToast("Add your Gemini API Key first to use Photo Scan.", true);
+    return;
+  }
+  el.cameraOcrInput.value = "";
+  el.cameraOcrInput.click();
+});
+
+el.cameraOcrInput.addEventListener("change", async () => {
+  const file = el.cameraOcrInput.files && el.cameraOcrInput.files[0];
+  if (!file) return;
+
+  el.cameraOcrBtn.disabled = true;
+  el.cameraOcrLabel.textContent = "Scanning…";
+
+  try {
+    const base64Jpeg = await resizeImageFileToBase64(file);
+    const extracted = await extractNotesFromImageBase64(state.apiKey, base64Jpeg);
+    el.notesInput.value = extracted;
+    state.currentPhraseIndex = 0;
+    updateNotesStats();
+    showToast("Notes extracted from photo! Ready to dictate.");
+  } catch (err) {
+    console.error("Photo OCR error:", err);
+    showToast(err.message || "Could not scan photo.", true);
+  } finally {
+    el.cameraOcrBtn.disabled = false;
+    el.cameraOcrLabel.textContent = "Photo Scan (OCR)";
+  }
 });
 
 // Google Lens Launcher & Clipboard Paste
@@ -858,6 +1150,7 @@ el.pasteNotesBtn.addEventListener("click", async () => {
       return;
     }
     el.notesInput.value = text.trim();
+    state.currentPhraseIndex = 0;
     updateNotesStats();
     showToast("Scanned notes pasted! Tap Send Notes to Teacher.");
   } catch {
@@ -883,9 +1176,17 @@ el.btnNextLine.addEventListener("click", () => {
   if (!client || !client.connected) return;
   if (audioPlayer) audioPlayer.interrupt();
   state.isPaused = false;
+  advancePhraseTracker();
   updateControlsEnabled();
   updateVisualizerActivity();
-  client.sendCommand("Ho gaya, aage next phrase dictate karo.");
+  const nextPhrase = state.phrases[state.currentPhraseIndex];
+  if (nextPhrase) {
+    client.sendCommand(
+      `Ho gaya, aage phrase [${state.currentPhraseIndex + 1}]: "${nextPhrase}" dictate karo.`
+    );
+  } else {
+    client.sendCommand("Ho gaya, aage next phrase dictate karo.");
+  }
 });
 
 el.btnPauseResume.addEventListener("click", () => {
@@ -926,12 +1227,14 @@ el.loadSampleBtn.addEventListener("click", () => {
   const sample = SAMPLE_NOTES_LIST[state.sampleIndex % SAMPLE_NOTES_LIST.length];
   state.sampleIndex++;
   el.notesInput.value = sample.text;
+  state.currentPhraseIndex = 0;
   updateNotesStats();
   showToast(`Loaded sample: ${sample.title}`);
 });
 
 el.clearNotesBtn.addEventListener("click", () => {
   el.notesInput.value = "";
+  state.currentPhraseIndex = 0;
   updateNotesStats();
 });
 
@@ -971,6 +1274,8 @@ el.settingsForm.addEventListener("submit", (e) => {
   state.model = el.modelSelect.value;
   state.voiceName = el.voiceSelect.value;
   state.vadSilenceMs = Number(el.vadSilenceSelect.value);
+  state.audioMode = el.audioModeSelect.value;
+  state.readyChime = el.readyChimeCheck.checked;
 
   if (state.apiKey) {
     localStorage.setItem(STORAGE_KEYS.API_KEY, state.apiKey);
@@ -980,13 +1285,15 @@ el.settingsForm.addEventListener("submit", (e) => {
   localStorage.setItem(STORAGE_KEYS.MODEL, state.model);
   localStorage.setItem(STORAGE_KEYS.VOICE, state.voiceName);
   localStorage.setItem(STORAGE_KEYS.VAD_SILENCE, String(state.vadSilenceMs));
+  localStorage.setItem(STORAGE_KEYS.AUDIO_MODE, state.audioMode);
+  localStorage.setItem(STORAGE_KEYS.READY_CHIME, String(state.readyChime));
 
   syncSettingsUI();
   updateControlsEnabled();
   closeSettings();
   showToast(
     state.isConnected
-      ? "Settings saved — restart session to apply model/voice changes."
+      ? "Settings saved — restart session to apply model/voice/audio mode."
       : "Settings saved!"
   );
 });
