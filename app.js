@@ -591,7 +591,7 @@ function matchVoiceCommand(transcript) {
   if (!t) return null;
 
   // Interrupt / Repeat / Slower / Spelling commands (valid anytime, even while teacher speaks)
-  if (/(repeat|again|dobara|phir se|fir se|wapas|vapas)/.test(t)) {
+  if (/(repeat|again|dobara|phir se|fir se|wapas|vapas|रिपीट|दोबारा|फिर से)/i.test(t)) {
     return {
       id: "repeat",
       interrupts: true,
@@ -599,7 +599,7 @@ function matchVoiceCommand(transcript) {
       prompt: "Student said 'repeat'. Immediately stop and repeat the exact previous phrase slowly and clearly.",
     };
   }
-  if (/(iske pehle|pehle kya|pichla|last line|previous)/.test(t)) {
+  if (/(iske pehle|pehle kya|pichla|last line|previous|इसके पहले|पिछला)/i.test(t)) {
     return {
       id: "previous",
       interrupts: true,
@@ -607,7 +607,7 @@ function matchVoiceCommand(transcript) {
       prompt: "Student asked 'iske pehle kya bola?'. Repeat the previous phrase clearly.",
     };
   }
-  if (/(spelling|spell|speling|akshar)/.test(t)) {
+  if (/(spelling|spell|speling|akshar|स्पेलिंग|अक्षर)/i.test(t)) {
     return {
       id: "spelling",
       interrupts: true,
@@ -615,7 +615,7 @@ function matchVoiceCommand(transcript) {
       prompt: "Student asked 'spelling batao'. Spell out the difficult word from the last phrase letter by letter.",
     };
   }
-  if (/(dheere|slow|slower|aaram se|aram se)/.test(t)) {
+  if (/(dheere|slow|slower|aaram se|aram se|धीरे|आराम से)/i.test(t)) {
     return {
       id: "slower",
       interrupts: true,
@@ -623,7 +623,7 @@ function matchVoiceCommand(transcript) {
       prompt: "Student said 'dheere bolo'. Speak more slowly and clearly, then repeat the last phrase.",
     };
   }
-  if (/(pause|ruko|hold|wait|ek minute|stop)/.test(t)) {
+  if (/(pause|ruko|hold|wait|ek minute|stop|रुको|रुकिए|ठहरो)/i.test(t)) {
     return {
       id: "pause",
       interrupts: true,
@@ -631,7 +631,7 @@ function matchVoiceCommand(transcript) {
       prompt: "Student said 'ruko / pause'. Pause dictation and wait silently until the student says resume or next.",
     };
   }
-  if (/(resume|continue|chalu|shuru)/.test(t)) {
+  if (/(resume|continue|chalu|shuru|चालू|शुरू)/i.test(t)) {
     return {
       id: "resume",
       interrupts: false,
@@ -640,13 +640,17 @@ function matchVoiceCommand(transcript) {
     };
   }
 
-  // Advance commands (only trigger fallback when teacher is NOT mid-sentence, to avoid speaker bleed)
-  if (/\b(next|aage|age|haan|han|yes|done|ho gaya|hogaya|likh liya|ok|okay)\b/.test(t)) {
+  // Advance commands: support English, Hinglish phonetic ('ha', 'haa', 'han', 'haan'), and Devanagari ('हाँ', 'हां', 'आगे')
+  if (
+    /(?:^|\s)(next|aage|age|agla|haan|haa|ha|han|hmm|yes|done|ho gaya|hogaya|likh liya|ok|okay)(?=$|\s|[.,!?])|हाँ|हां|आगे|अगला|हो गया|लिख लिया/i.test(
+      t
+    )
+  ) {
     return {
       id: "next",
       interrupts: false,
-      label: "Next",
-      prompt: "Student said 'next / haan'. Dictate the next short 6-10 word phrase from the notes, then pause silently.",
+      label: "Haan / Next",
+      prompt: "Student said 'haan / next'. Dictate the next short 6-10 word phrase from the notes, then pause silently.",
     };
   }
 
@@ -686,48 +690,57 @@ function startVoiceCommandAssist() {
     rec.continuous = true;
     rec.interimResults = true;
     rec.lang = "en-IN";
-    rec.maxAlternatives = 1;
+    rec.maxAlternatives = 2;
 
     rec.onresult = (event) => {
       if (!state.isConnected || state.isMuted || !client || !client.connected) return;
       const latest = event.results[event.results.length - 1];
-      if (!latest || !latest[0]) return;
+      if (!latest) return;
 
-      const spoken = latest[0].transcript || "";
-      const cmd = matchVoiceCommand(spoken);
-      if (!cmd) return;
+      let matchedCmd = null;
+      let matchedText = "";
+      for (let alt = 0; alt < latest.length; alt++) {
+        const txt = latest[alt]?.transcript || "";
+        const cmd = matchVoiceCommand(txt);
+        if (cmd) {
+          matchedCmd = cmd;
+          matchedText = txt;
+          break;
+        }
+      }
+      if (!matchedCmd) return;
 
       // Do not trigger 'next' from teacher's own speaker audio while teacher is speaking
-      if (!cmd.interrupts && state.teacherSpeaking) return;
+      if (!matchedCmd.interrupts && state.teacherSpeaking) return;
 
       const detectedAt = Date.now();
-      if (detectedAt - lastFallbackCmdAt < 1200) return;
+      if (detectedAt - lastFallbackCmdAt < 1000) return;
 
       if (pendingCommandTimer) clearTimeout(pendingCommandTimer);
 
-      // Give Gemini's native audio VAD 450ms to respond first; if it doesn't, send explicit cue
+      // Give Gemini's native audio VAD 300ms to respond first; if it doesn't, send explicit cue
       pendingCommandTimer = setTimeout(() => {
         pendingCommandTimer = null;
         if (!state.isConnected || !client || !client.connected) return;
         if (lastServerResponseAt >= detectedAt - 150) return;
 
         lastFallbackCmdAt = Date.now();
-        if (cmd.interrupts && audioPlayer) {
+        if (matchedCmd.interrupts && audioPlayer) {
           audioPlayer.interrupt();
         }
-        if (cmd.id === "pause") {
+        if (matchedCmd.id === "pause") {
           state.isPaused = true;
           updateControlsEnabled();
           updateVisualizerActivity();
-        } else if (cmd.id === "next" || cmd.id === "resume") {
+        } else if (matchedCmd.id === "next" || matchedCmd.id === "resume") {
           state.isPaused = false;
-          if (cmd.id === "next") advancePhraseTracker();
+          if (matchedCmd.id === "next") advancePhraseTracker();
           updateControlsEnabled();
           updateVisualizerActivity();
         }
-        appendOrUpdateTranscript("student", `${spoken.trim()} (${cmd.label})`, true);
-        client.sendCommand(cmd.prompt);
-      }, 450);
+        appendOrUpdateTranscript("student", `${matchedText.trim()} (${matchedCmd.label})`, true);
+        client.sendCommand(matchedCmd.prompt);
+      }, 300);
     };
 
     rec.onerror = (ev) => {

@@ -174,8 +174,8 @@ export class AudioStreamer {
     this.highPassFilter.type = "highpass";
     this.highPassFilter.frequency.value = 100;
 
-    // Clean natural mic gain (1.15x) without compressor noise pumping; supports echo ducking
-    this.baseGain = 1.15;
+    // Clean natural mic gain (1.45x) without compressor noise pumping; supports echo ducking
+    this.baseGain = 1.45;
     this.micGainNode = this.audioContext.createGain();
     this.micGainNode.gain.value = this.baseGain;
 
@@ -650,10 +650,7 @@ export class GeminiLiveClient {
             disabled: false,
             silenceDurationMs: this.silenceDurationMs,
             prefixPaddingMs: 300,
-            startOfSpeechSensitivity:
-              this.audioMode === "speaker"
-                ? "START_SENSITIVITY_LOW"
-                : "START_SENSITIVITY_HIGH",
+            startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
             endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
           },
           activityHandling: "START_OF_ACTIVITY_INTERRUPTS",
