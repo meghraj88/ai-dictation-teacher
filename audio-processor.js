@@ -85,12 +85,16 @@ class AudioCaptureProcessor extends AudioWorkletProcessor {
     let pos = this.resamplePhase;
 
     while (pos < channel.length) {
-      const idx0 = Math.floor(pos);
-      const frac = pos - idx0;
-      const s0 = idx0 < 0 ? this.prevSample : channel[idx0];
-      const s1 = idx0 + 1 < channel.length ? channel[idx0 + 1] : s0;
-      const interpolated = s0 + (s1 - s0) * frac;
-      this.pushTargetSample(interpolated);
+      const startIdx = Math.max(0, Math.floor(pos));
+      const endIdx = Math.min(channel.length, Math.ceil(pos + step));
+      let sum = 0;
+      let count = 0;
+      for (let j = startIdx; j < endIdx; j++) {
+        sum += channel[j];
+        count++;
+      }
+      const sample = count > 0 ? sum / count : this.prevSample;
+      this.pushTargetSample(sample);
       pos += step;
     }
 

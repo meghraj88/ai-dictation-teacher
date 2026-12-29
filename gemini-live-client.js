@@ -61,6 +61,30 @@ export function base64ToFloat32PCM16(base64Audio) {
 }
 
 /**
+ * Creates or resumes a single shared AudioContext synchronously during user gesture
+ */
+export function createSharedAudioContext() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AudioCtx();
+  if (ctx.state === "suspended") {
+    ctx.resume().catch(() => {});
+  }
+  return ctx;
+}
+
+const loadedWorkletContexts = new WeakMap();
+
+export async function ensureAudioWorkletLoaded(ctx) {
+  if (!ctx) return;
+  let promise = loadedWorkletContexts.get(ctx);
+  if (!promise) {
+    promise = ctx.audioWorklet.addModule("audio-processor.js");
+    loadedWorkletContexts.set(ctx, promise);
+  }
+  await promise;
+}
+
+/**
  * AudioStreamer - Captures microphone at 16kHz PCM16 LE via AudioWorklet
  */
 export class AudioStreamer {
@@ -68,7 +92,9 @@ export class AudioStreamer {
     this.onAudioChunk = onAudioChunk;
     this.onLevel = onLevel;
     this.audioContext = null;
+    this.ownsContext = false;
     this.workletNode = null;
+    this.highPassFilter = null;
     this.silentGain = null;
     this.mediaStream = null;
     this.sourceNode = null;
@@ -77,28 +103,31 @@ export class AudioStreamer {
     this.sampleRate = 16000;
   }
 
-  async initContext() {
-    if (this.audioContext && this.audioContext.state === "closed") {
-      this.audioContext = null;
-    }
-    if (!this.audioContext) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      try {
-        this.audioContext = new AudioCtx({ sampleRate: this.sampleRate });
-      } catch {
-        this.audioContext = new AudioCtx();
+  async initContext(sharedContext = null) {
+    if (sharedContext && sharedContext.state !== "closed") {
+      this.audioContext = sharedContext;
+      this.ownsContext = false;
+    } else {
+      if (this.audioContext && this.audioContext.state === "closed") {
+        this.audioContext = null;
       }
-      await this.audioContext.audioWorklet.addModule("audio-processor.js");
+      if (!this.audioContext) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        this.audioContext = new AudioCtx();
+        this.ownsContext = true;
+      }
     }
+
     if (this.audioContext.state === "suspended") {
       await this.audioContext.resume();
     }
+    await ensureAudioWorkletLoaded(this.audioContext);
   }
 
-  async start(deviceId = null) {
+  async start(deviceId = null, sharedContext = null) {
     if (this.isStreaming) return true;
 
-    await this.initContext();
+    await this.initContext(sharedContext);
 
     const audioConstraints = {
       echoCancellation: true,
@@ -139,11 +168,18 @@ export class AudioStreamer {
     };
 
     this.sourceNode = this.audioContext.createMediaStreamSource(this.mediaStream);
+
+    // 100Hz high-pass filter suppresses ceiling-fan rumble / AC hum so Gemini VAD stays accurate
+    this.highPassFilter = this.audioContext.createBiquadFilter();
+    this.highPassFilter.type = "highpass";
+    this.highPassFilter.frequency.value = 100;
+
     // Route through a 0-gain node to destination so WebKit/Safari/Android always pulls process()
     this.silentGain = this.audioContext.createGain();
     this.silentGain.gain.value = 0;
 
-    this.sourceNode.connect(this.workletNode);
+    this.sourceNode.connect(this.highPassFilter);
+    this.highPassFilter.connect(this.workletNode);
     this.workletNode.connect(this.silentGain);
     this.silentGain.connect(this.audioContext.destination);
 
@@ -178,6 +214,15 @@ export class AudioStreamer {
       this.sourceNode = null;
     }
 
+    if (this.highPassFilter) {
+      try {
+        this.highPassFilter.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.highPassFilter = null;
+    }
+
     if (this.workletNode) {
       try {
         this.workletNode.disconnect();
@@ -208,10 +253,10 @@ export class AudioStreamer {
 
   destroy() {
     this.stop();
-    if (this.audioContext) {
+    if (this.audioContext && this.ownsContext) {
       this.audioContext.close().catch(() => {});
-      this.audioContext = null;
     }
+    this.audioContext = null;
   }
 }
 
@@ -222,6 +267,7 @@ export class AudioPlayer {
   constructor(onPlaybackState) {
     this.onPlaybackState = onPlaybackState;
     this.audioContext = null;
+    this.ownsContext = false;
     this.workletNode = null;
     this.gainNode = null;
     this.isInitialized = false;
@@ -231,7 +277,13 @@ export class AudioPlayer {
     this.isPlaying = false;
   }
 
-  async init() {
+  async init(sharedContext = null) {
+    if (this.audioContext && this.audioContext.state === "closed") {
+      this.isInitialized = false;
+      this.initPromise = null;
+      this.audioContext = null;
+    }
+
     if (this.isInitialized) {
       if (this.audioContext && this.audioContext.state === "suspended") {
         await this.audioContext.resume();
@@ -241,18 +293,20 @@ export class AudioPlayer {
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      try {
-        this.audioContext = new AudioCtx({ sampleRate: this.sampleRate });
-      } catch {
+      if (sharedContext && sharedContext.state !== "closed") {
+        this.audioContext = sharedContext;
+        this.ownsContext = false;
+      } else {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
         this.audioContext = new AudioCtx();
+        this.ownsContext = true;
       }
 
       if (this.audioContext.state === "suspended") {
         await this.audioContext.resume();
       }
 
-      await this.audioContext.audioWorklet.addModule("audio-processor.js");
+      await ensureAudioWorkletLoaded(this.audioContext);
 
       this.workletNode = new AudioWorkletNode(
         this.audioContext,
@@ -286,8 +340,8 @@ export class AudioPlayer {
     }
   }
 
-  async resume() {
-    await this.init();
+  async resume(sharedContext = null) {
+    await this.init(sharedContext);
     if (this.audioContext && this.audioContext.state === "suspended") {
       await this.audioContext.resume();
     }
@@ -332,10 +386,10 @@ export class AudioPlayer {
 
   destroy() {
     this.interrupt();
-    if (this.audioContext) {
+    if (this.audioContext && this.ownsContext) {
       this.audioContext.close().catch(() => {});
-      this.audioContext = null;
     }
+    this.audioContext = null;
     this.workletNode = null;
     this.gainNode = null;
     this.isInitialized = false;

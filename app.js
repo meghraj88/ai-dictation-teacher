@@ -3,6 +3,7 @@ import {
   AudioStreamer,
   GeminiLiveClient,
   MODEL_CATALOG,
+  createSharedAudioContext,
 } from "./gemini-live-client.js";
 
 const STORAGE_KEYS = {
@@ -98,7 +99,7 @@ const state = {
   apiKey: localStorage.getItem(STORAGE_KEYS.API_KEY) || "",
   model: localStorage.getItem(STORAGE_KEYS.MODEL) || "gemini-4-live",
   voiceName: localStorage.getItem(STORAGE_KEYS.VOICE) || "Aoede",
-  vadSilenceMs: Number(localStorage.getItem(STORAGE_KEYS.VAD_SILENCE) || 1200),
+  vadSilenceMs: Number(localStorage.getItem(STORAGE_KEYS.VAD_SILENCE) || 600),
   isConnected: false,
   isConnecting: false,
   isMuted: false,
@@ -115,6 +116,7 @@ const state = {
 };
 
 let client = null;
+let sharedAudioContext = null;
 let audioStreamer = null;
 let audioPlayer = null;
 let visualizerPhase = 0;
@@ -141,7 +143,12 @@ function syncSettingsUI() {
   el.apiKeyInput.value = state.apiKey;
   el.modelSelect.value = MODEL_CATALOG[state.model] ? state.model : "gemini-4-live";
   el.voiceSelect.value = state.voiceName;
-  el.vadSilenceSelect.value = String(state.vadSilenceMs);
+  const validVad = ["600", "900", "1400"];
+  const vadStr = validVad.includes(String(state.vadSilenceMs))
+    ? String(state.vadSilenceMs)
+    : "600";
+  state.vadSilenceMs = Number(vadStr);
+  el.vadSilenceSelect.value = vadStr;
 
   el.activeModelChip.textContent = state.model;
   el.apiKeyBanner.hidden = Boolean(state.apiKey.trim());
@@ -214,7 +221,8 @@ function showSessionError(msg) {
 function updatePacketStats() {
   const sent = client ? client.totalAudioChunksSent : 0;
   const recv = client ? client.totalAudioChunksReceived : 0;
-  el.pktStats.textContent = `Mic sent: ${sent} • Audio recv: ${recv}`;
+  const ctxState = sharedAudioContext ? sharedAudioContext.state : "idle";
+  el.pktStats.textContent = `Mic sent: ${sent} • Audio recv: ${recv} (${ctxState})`;
 }
 
 function updateControlsEnabled() {
@@ -406,7 +414,14 @@ async function startSession() {
   updateControlsEnabled();
 
   try {
-    // 1. Initialize & resume AudioPlayer synchronously within user tap (critical for Android Chrome)
+    // 0. Create & resume ONE shared AudioContext synchronously during user tap (critical for Android/iOS)
+    if (!sharedAudioContext || sharedAudioContext.state === "closed") {
+      sharedAudioContext = createSharedAudioContext();
+    } else if (sharedAudioContext.state === "suspended") {
+      sharedAudioContext.resume().catch(() => {});
+    }
+
+    // 1. Initialize & resume AudioPlayer on the shared AudioContext
     if (!audioPlayer) {
       audioPlayer = new AudioPlayer((playing, rms) => {
         state.teacherSpeaking = playing;
@@ -414,10 +429,10 @@ async function startSession() {
         updateVisualizerActivity();
       });
     }
-    await audioPlayer.resume();
+    await audioPlayer.resume(sharedAudioContext);
     audioPlayer.setVolume(Number(el.volumeSlider.value));
 
-    // 2. Initialize & start 16kHz mic AudioStreamer
+    // 2. Initialize & start 16kHz mic AudioStreamer on the SAME shared AudioContext
     if (!audioStreamer) {
       audioStreamer = new AudioStreamer(
         (base64PCM) => {
@@ -434,12 +449,11 @@ async function startSession() {
         }
       );
     }
-    await audioStreamer.start();
+    await audioStreamer.start(null, sharedAudioContext);
     audioStreamer.setMuted(state.isMuted);
 
-    const micHz = Math.round(audioStreamer.getActualSampleRate() / 1000);
-    const outHz = Math.round(audioPlayer.getActualSampleRate() / 1000);
-    el.audioRouteChip.textContent = `Mic ${micHz}k→16k • Spk 24k→${outHz}k`;
+    const hwKhz = Math.round(sharedAudioContext.sampleRate / 1000);
+    el.audioRouteChip.textContent = `Mic ${hwKhz}k→16k • Spk 24k→${hwKhz}k`;
 
     // 3. Connect Gemini Live WebSocket
     client = new GeminiLiveClient({
