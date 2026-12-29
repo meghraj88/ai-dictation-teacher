@@ -214,15 +214,15 @@
             </div>
           </div>
 
-          <!-- Camera OCR, Google Lens & Clipboard Paste Bar -->
+          <!-- Camera OCR (Multi-page), Google Lens & Clipboard Paste Bar -->
           <div class="scan-toolbar">
-            <input type="file" id="cameraOcrInput" accept="image/*" capture="environment" hidden />
+            <input type="file" id="cameraOcrInput" accept="image/*" multiple hidden />
             <button type="button" class="btn btn-primary btn-sm" id="cameraOcrBtn">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
                 <circle cx="12" cy="13" r="4"/>
               </svg>
-              <span id="cameraOcrLabel">Photo Scan (OCR)</span>
+              <span id="cameraOcrLabel">Photo Scan (1–4 Pages)</span>
             </button>
             <a
               href="https://lens.google.com/"
@@ -236,11 +236,41 @@
             <button type="button" class="btn btn-outline btn-sm" id="pasteNotesBtn">
               Paste Text
             </button>
+            <label class="append-toggle" for="appendOcrCheck" title="Keep existing notes and add newly scanned pages below">
+              <input type="checkbox" id="appendOcrCheck" />
+              <span>Append pages</span>
+            </label>
           </div>
 
           <p class="notes-helper">
-            Snap a book/notebook page with <strong>Photo Scan (OCR)</strong>, or copy via <strong>Google Lens</strong> &amp; tap <strong>Paste Text</strong>.
+            Snap 1–4 book/notebook pages with <strong>Photo Scan</strong>, or copy via <strong>Google Lens</strong> &amp; tap <strong>Paste Text</strong>.
           </p>
+
+          <!-- Chapter / Subject Name + Save & Share Bar -->
+          <div class="chapter-bar">
+            <input
+              type="text"
+              id="chapterTitleInput"
+              class="chapter-input"
+              placeholder="Chapter name (e.g. Science Ch 1: Photosynthesis)"
+              maxlength="80"
+            />
+            <button type="button" class="btn btn-outline btn-sm" id="saveChapterBtn" title="Save chapter locally">
+              Save Chapter
+            </button>
+            <button type="button" class="btn btn-share btn-sm" id="shareChapterBtn" title="Share chapter & notes link with classmates">
+              Share Link
+            </button>
+          </div>
+
+          <!-- Saved Homework Chapters Library -->
+          <div class="saved-chapters" id="savedChaptersBox" hidden>
+            <div class="saved-chapters-header">
+              <span class="phrase-tracker-title">Saved Chapters</span>
+              <span class="badge-subtle" id="savedChaptersCount">0 saved</span>
+            </div>
+            <div class="saved-chapters-list" id="savedChaptersList"></div>
+          </div>
 
           <div class="notebook-wrapper">
             <textarea

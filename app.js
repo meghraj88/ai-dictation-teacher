@@ -15,6 +15,8 @@ const STORAGE_KEYS = {
   AUDIO_MODE: "ai_dictation_teacher_audio_mode",
   READY_CHIME: "ai_dictation_teacher_ready_chime",
   NOTES: "ai_dictation_teacher_notes",
+  CURRENT_TITLE: "ai_dictation_teacher_current_title",
+  CHAPTERS: "ai_dictation_teacher_chapters",
 };
 
 const SAMPLE_NOTES_LIST = [
@@ -93,6 +95,13 @@ const el = {
   cameraOcrLabel: document.getElementById("cameraOcrLabel"),
   googleLensBtn: document.getElementById("googleLensBtn"),
   pasteNotesBtn: document.getElementById("pasteNotesBtn"),
+  appendOcrCheck: document.getElementById("appendOcrCheck"),
+  chapterTitleInput: document.getElementById("chapterTitleInput"),
+  saveChapterBtn: document.getElementById("saveChapterBtn"),
+  shareChapterBtn: document.getElementById("shareChapterBtn"),
+  savedChaptersBox: document.getElementById("savedChaptersBox"),
+  savedChaptersCount: document.getElementById("savedChaptersCount"),
+  savedChaptersList: document.getElementById("savedChaptersList"),
   notesInput: document.getElementById("notesInput"),
   notesStats: document.getElementById("notesStats"),
   lineProgressBadge: document.getElementById("lineProgressBadge"),
@@ -128,6 +137,8 @@ const state = {
   lastCompletedPhrase: "",
   phrases: [],
   currentPhraseIndex: 0,
+  savedChapters: [],
+  activeChapterId: null,
 };
 
 let client = null;
@@ -1093,7 +1104,7 @@ el.askTeacherForm.addEventListener("submit", (e) => {
   el.askTeacherInput.value = "";
 });
 
-// In-App Photo Scan (OCR)
+// In-App Multi-Page Photo Scan (OCR)
 el.cameraOcrBtn.addEventListener("click", () => {
   if (!state.apiKey.trim()) {
     openSettings();
@@ -1105,25 +1116,234 @@ el.cameraOcrBtn.addEventListener("click", () => {
 });
 
 el.cameraOcrInput.addEventListener("change", async () => {
-  const file = el.cameraOcrInput.files && el.cameraOcrInput.files[0];
-  if (!file) return;
+  const files = el.cameraOcrInput.files
+    ? Array.from(el.cameraOcrInput.files).slice(0, 4)
+    : [];
+  if (files.length === 0) return;
 
   el.cameraOcrBtn.disabled = true;
-  el.cameraOcrLabel.textContent = "Scanning…";
+  const extractedPages = [];
 
   try {
-    const base64Jpeg = await resizeImageFileToBase64(file);
-    const extracted = await extractNotesFromImageBase64(state.apiKey, base64Jpeg);
-    el.notesInput.value = extracted;
-    state.currentPhraseIndex = 0;
+    for (let i = 0; i < files.length; i++) {
+      el.cameraOcrLabel.textContent =
+        files.length > 1 ? `Scanning ${i + 1}/${files.length}…` : "Scanning…";
+      const base64Jpeg = await resizeImageFileToBase64(files[i]);
+      const pageText = await extractNotesFromImageBase64(
+        state.apiKey,
+        base64Jpeg
+      );
+      if (pageText) extractedPages.push(pageText);
+    }
+
+    const combined = extractedPages.join("\n\n").trim();
+    if (!combined) {
+      showToast("No readable text found in selected photos.", true);
+      return;
+    }
+
+    const existing = el.notesInput.value.trim();
+    if (el.appendOcrCheck.checked && existing) {
+      el.notesInput.value = `${existing}\n\n${combined}`;
+    } else {
+      el.notesInput.value = combined;
+      state.currentPhraseIndex = 0;
+    }
+
+    if (!el.chapterTitleInput.value.trim()) {
+      el.chapterTitleInput.value = `Scanned Notes (${new Date().toLocaleDateString()})`;
+      localStorage.setItem(
+        STORAGE_KEYS.CURRENT_TITLE,
+        el.chapterTitleInput.value
+      );
+    }
+
     updateNotesStats();
-    showToast("Notes extracted from photo! Ready to dictate.");
+    showToast(
+      `Extracted ${files.length} ${files.length === 1 ? "page" : "pages"}! Ready to dictate or share.`
+    );
   } catch (err) {
     console.error("Photo OCR error:", err);
     showToast(err.message || "Could not scan photo.", true);
   } finally {
     el.cameraOcrBtn.disabled = false;
-    el.cameraOcrLabel.textContent = "Photo Scan (OCR)";
+    el.cameraOcrLabel.textContent = "Photo Scan (1–4 Pages)";
+  }
+});
+
+// -------------------- Chapter Save & Share Link --------------------
+function encodeChapterToHash(title, notes) {
+  const payload = JSON.stringify({ t: title || "", n: notes || "" });
+  const bytes = new TextEncoder().encode(payload);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function decodeChapterFromHash(hashStr) {
+  if (!hashStr || !hashStr.includes("hw=")) return null;
+  try {
+    const raw = hashStr.split("hw=")[1].split("&")[0];
+    if (!raw) return null;
+    const b64 = raw.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "===".slice((b64.length + 3) % 4);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const jsonText = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(jsonText);
+    if (parsed && typeof parsed.n === "string") {
+      return {
+        title: typeof parsed.t === "string" ? parsed.t : "",
+        notes: parsed.n,
+      };
+    }
+  } catch (err) {
+    console.warn("Invalid shared chapter hash:", err);
+  }
+  return null;
+}
+
+function loadSavedChapters() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.CHAPTERS);
+    const list = raw ? JSON.parse(raw) : [];
+    state.savedChapters = Array.isArray(list) ? list : [];
+  } catch {
+    state.savedChapters = [];
+  }
+  renderSavedChapters();
+}
+
+function persistSavedChapters() {
+  localStorage.setItem(
+    STORAGE_KEYS.CHAPTERS,
+    JSON.stringify(state.savedChapters)
+  );
+  renderSavedChapters();
+}
+
+function renderSavedChapters() {
+  const list = state.savedChapters;
+  el.savedChaptersBox.hidden = list.length === 0;
+  el.savedChaptersCount.textContent = `${list.length} saved`;
+  el.savedChaptersList.innerHTML = "";
+
+  list.forEach((item) => {
+    const chip = document.createElement("div");
+    chip.className = "chapter-chip";
+    if (item.id === state.activeChapterId) {
+      chip.classList.add("is-current");
+    }
+
+    const loadBtn = document.createElement("button");
+    loadBtn.type = "button";
+    loadBtn.className = "chapter-chip-load";
+    loadBtn.textContent = item.title;
+    loadBtn.addEventListener("click", () => {
+      state.activeChapterId = item.id;
+      el.chapterTitleInput.value = item.title;
+      el.notesInput.value = item.notes;
+      localStorage.setItem(STORAGE_KEYS.CURRENT_TITLE, item.title);
+      state.currentPhraseIndex = 0;
+      updateNotesStats();
+      renderSavedChapters();
+      showToast(`Loaded "${item.title}"`);
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "chapter-chip-del";
+    delBtn.setAttribute("aria-label", `Delete ${item.title}`);
+    delBtn.textContent = "×";
+    delBtn.addEventListener("click", () => {
+      state.savedChapters = state.savedChapters.filter((c) => c.id !== item.id);
+      if (state.activeChapterId === item.id) state.activeChapterId = null;
+      persistSavedChapters();
+      showToast(`Removed "${item.title}"`);
+    });
+
+    chip.appendChild(loadBtn);
+    chip.appendChild(delBtn);
+    el.savedChaptersList.appendChild(chip);
+  });
+}
+
+el.chapterTitleInput.addEventListener("input", () => {
+  localStorage.setItem(
+    STORAGE_KEYS.CURRENT_TITLE,
+    el.chapterTitleInput.value
+  );
+});
+
+el.saveChapterBtn.addEventListener("click", () => {
+  const notes = el.notesInput.value.trim();
+  if (!notes) {
+    showToast("Paste or scan notes before saving a chapter.", true);
+    el.notesInput.focus();
+    return;
+  }
+  const title =
+    el.chapterTitleInput.value.trim() ||
+    `Chapter ${state.savedChapters.length + 1}`;
+  el.chapterTitleInput.value = title;
+  localStorage.setItem(STORAGE_KEYS.CURRENT_TITLE, title);
+
+  const existing = state.savedChapters.find(
+    (c) => c.title.toLowerCase() === title.toLowerCase()
+  );
+  if (existing) {
+    existing.notes = notes;
+    existing.updatedAt = Date.now();
+    state.activeChapterId = existing.id;
+  } else {
+    const newItem = {
+      id: `ch_${Date.now()}`,
+      title,
+      notes,
+      updatedAt: Date.now(),
+    };
+    state.savedChapters.unshift(newItem);
+    state.activeChapterId = newItem.id;
+  }
+  persistSavedChapters();
+  showToast(`Saved "${title}" locally!`);
+});
+
+el.shareChapterBtn.addEventListener("click", async () => {
+  const notes = el.notesInput.value.trim();
+  if (!notes) {
+    showToast("Paste or scan notes before sharing.", true);
+    el.notesInput.focus();
+    return;
+  }
+  const title = el.chapterTitleInput.value.trim() || "Study Notes";
+  const encoded = encodeChapterToHash(title, notes);
+  const shareUrl = `${window.location.origin}${window.location.pathname}#hw=${encoded}`;
+
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: `Homework Notes: ${title}`,
+        text: `Open "${title}" in AI Dictation Teacher:`,
+        url: shareUrl,
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+  }
+
+  try {
+    await navigator.clipboard.writeText(shareUrl);
+    showToast(`Share link copied for "${title}"!`);
+  } catch {
+    window.location.hash = `hw=${encoded}`;
+    showToast("Link ready in address bar — copy & share with classmates!");
   }
 });
 
@@ -1149,8 +1369,13 @@ el.pasteNotesBtn.addEventListener("click", async () => {
       showToast("Clipboard is empty — copy text in Google Lens first.", true);
       return;
     }
-    el.notesInput.value = text.trim();
-    state.currentPhraseIndex = 0;
+    const existing = el.notesInput.value.trim();
+    if (el.appendOcrCheck.checked && existing) {
+      el.notesInput.value = `${existing}\n\n${text.trim()}`;
+    } else {
+      el.notesInput.value = text.trim();
+      state.currentPhraseIndex = 0;
+    }
     updateNotesStats();
     showToast("Scanned notes pasted! Tap Send Notes to Teacher.");
   } catch {
@@ -1226,6 +1451,8 @@ el.notesInput.addEventListener("input", updateNotesStats);
 el.loadSampleBtn.addEventListener("click", () => {
   const sample = SAMPLE_NOTES_LIST[state.sampleIndex % SAMPLE_NOTES_LIST.length];
   state.sampleIndex++;
+  el.chapterTitleInput.value = sample.title;
+  localStorage.setItem(STORAGE_KEYS.CURRENT_TITLE, sample.title);
   el.notesInput.value = sample.text;
   state.currentPhraseIndex = 0;
   updateNotesStats();
@@ -1233,8 +1460,12 @@ el.loadSampleBtn.addEventListener("click", () => {
 });
 
 el.clearNotesBtn.addEventListener("click", () => {
+  el.chapterTitleInput.value = "";
+  localStorage.removeItem(STORAGE_KEYS.CURRENT_TITLE);
   el.notesInput.value = "";
   state.currentPhraseIndex = 0;
+  state.activeChapterId = null;
+  renderSavedChapters();
   updateNotesStats();
 });
 
@@ -1298,15 +1529,38 @@ el.settingsForm.addEventListener("submit", (e) => {
   );
 });
 
+function applySharedChapterFromUrl() {
+  const shared = decodeChapterFromHash(window.location.hash);
+  if (!shared) return false;
+  el.chapterTitleInput.value = shared.title || "Shared Chapter";
+  el.notesInput.value = shared.notes;
+  localStorage.setItem(STORAGE_KEYS.CURRENT_TITLE, el.chapterTitleInput.value);
+  state.currentPhraseIndex = 0;
+  updateNotesStats();
+  showToast(`Loaded shared chapter: "${el.chapterTitleInput.value}"`);
+  return true;
+}
+
+window.addEventListener("hashchange", () => {
+  applySharedChapterFromUrl();
+});
+
 // -------------------- Init --------------------
 function init() {
-  const savedNotes = localStorage.getItem(STORAGE_KEYS.NOTES);
-  if (savedNotes !== null) {
-    el.notesInput.value = savedNotes;
-  } else {
-    el.notesInput.value = SAMPLE_NOTES_LIST[0].text;
+  loadSavedChapters();
+  const loadedFromLink = applySharedChapterFromUrl();
+  if (!loadedFromLink) {
+    const savedTitle = localStorage.getItem(STORAGE_KEYS.CURRENT_TITLE);
+    const savedNotes = localStorage.getItem(STORAGE_KEYS.NOTES);
+    if (savedNotes !== null) {
+      el.notesInput.value = savedNotes;
+      el.chapterTitleInput.value = savedTitle || "";
+    } else {
+      el.chapterTitleInput.value = SAMPLE_NOTES_LIST[0].title;
+      el.notesInput.value = SAMPLE_NOTES_LIST[0].text;
+    }
+    updateNotesStats();
   }
-  updateNotesStats();
   syncSettingsUI();
   updateControlsEnabled();
   updateVisualizerActivity();
