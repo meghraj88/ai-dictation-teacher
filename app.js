@@ -1,0 +1,700 @@
+import {
+  AudioPlayer,
+  AudioStreamer,
+  GeminiLiveClient,
+  MODEL_CATALOG,
+} from "./gemini-live-client.js";
+
+const STORAGE_KEYS = {
+  API_KEY: "ai_dictation_teacher_api_key",
+  MODEL: "ai_dictation_teacher_model",
+  VOICE: "ai_dictation_teacher_voice",
+  VAD_SILENCE: "ai_dictation_teacher_vad_ms",
+  NOTES: "ai_dictation_teacher_notes",
+};
+
+const SAMPLE_NOTES_LIST = [
+  {
+    title: "Science — Photosynthesis (Hinglish-friendly)",
+    text: `Photosynthesis is the process by which green plants prepare their own food using sunlight, water, and carbon dioxide.
+Chlorophyll is the green pigment present in leaves that traps solar energy.
+During this reaction, glucose is produced as food and oxygen gas is released into the atmosphere.
+Plants absorb water from the soil through their roots and take in carbon dioxide through tiny pores called stomata.`,
+  },
+  {
+    title: "History — Revolt of 1857",
+    text: `The Revolt of 1857 began on 10 May 1857 at Meerut and soon spread across northern and central India.
+Important leaders included Rani Lakshmibai of Jhansi, Nana Saheb, Tantia Tope, and Kunwar Singh.
+Although the uprising was suppressed by 1858, it ended the rule of the East India Company and transferred power directly to the British Crown.`,
+  },
+  {
+    title: "Computer Science — Operating System",
+    text: `An operating system is system software that acts as an interface between computer hardware and the user.
+Its main functions include process management, memory allocation, file system handling, and device scheduling.`,
+  },
+];
+
+// DOM elements
+const el = {
+  statusPill: document.getElementById("statusPill"),
+  statusText: document.getElementById("statusText"),
+  activeModelChip: document.getElementById("activeModelChip"),
+  audioRouteChip: document.getElementById("audioRouteChip"),
+  apiKeyBanner: document.getElementById("apiKeyBanner"),
+  bannerAddKeyBtn: document.getElementById("bannerAddKeyBtn"),
+  openSettingsBtn: document.getElementById("openSettingsBtn"),
+  closeSettingsBtn: document.getElementById("closeSettingsBtn"),
+  settingsModal: document.getElementById("settingsModal"),
+  settingsForm: document.getElementById("settingsForm"),
+  apiKeyInput: document.getElementById("apiKeyInput"),
+  toggleKeyVisibilityBtn: document.getElementById("toggleKeyVisibilityBtn"),
+  modelSelect: document.getElementById("modelSelect"),
+  voiceSelect: document.getElementById("voiceSelect"),
+  vadSilenceSelect: document.getElementById("vadSilenceSelect"),
+  clearKeyBtn: document.getElementById("clearKeyBtn"),
+  visualizerStage: document.getElementById("visualizerStage"),
+  audioCanvas: document.getElementById("audioCanvas"),
+  stageStateLabel: document.getElementById("stageStateLabel"),
+  teacherChannel: document.getElementById("teacherChannel"),
+  micChannel: document.getElementById("micChannel"),
+  micChannelLabel: document.getElementById("micChannelLabel"),
+  sessionToggleBtn: document.getElementById("sessionToggleBtn"),
+  sessionToggleLabel: document.getElementById("sessionToggleLabel"),
+  muteMicBtn: document.getElementById("muteMicBtn"),
+  micOnIcon: document.getElementById("micOnIcon"),
+  micOffIcon: document.getElementById("micOffIcon"),
+  currentPhraseText: document.getElementById("currentPhraseText"),
+  transcriptFeed: document.getElementById("transcriptFeed"),
+  clearCaptionsBtn: document.getElementById("clearCaptionsBtn"),
+  btnRepeatLast: document.getElementById("btnRepeatLast"),
+  btnSlower: document.getElementById("btnSlower"),
+  btnPauseResume: document.getElementById("btnPauseResume"),
+  pauseResumeIcon: document.getElementById("pauseResumeIcon"),
+  pauseResumeLabel: document.getElementById("pauseResumeLabel"),
+  pauseResumeSub: document.getElementById("pauseResumeSub"),
+  btnNextLine: document.getElementById("btnNextLine"),
+  btnSpellWord: document.getElementById("btnSpellWord"),
+  btnPreviousLine: document.getElementById("btnPreviousLine"),
+  notesInput: document.getElementById("notesInput"),
+  notesStats: document.getElementById("notesStats"),
+  loadSampleBtn: document.getElementById("loadSampleBtn"),
+  clearNotesBtn: document.getElementById("clearNotesBtn"),
+  volumeSlider: document.getElementById("volumeSlider"),
+  sendNotesBtn: document.getElementById("sendNotesBtn"),
+  duplexHint: document.getElementById("duplexHint"),
+  toastRegion: document.getElementById("toastRegion"),
+};
+
+// App state
+const state = {
+  apiKey: localStorage.getItem(STORAGE_KEYS.API_KEY) || "",
+  model: localStorage.getItem(STORAGE_KEYS.MODEL) || "gemini-4-live",
+  voiceName: localStorage.getItem(STORAGE_KEYS.VOICE) || "Aoede",
+  vadSilenceMs: Number(localStorage.getItem(STORAGE_KEYS.VAD_SILENCE) || 1200),
+  isConnected: false,
+  isConnecting: false,
+  isMuted: false,
+  isPaused: false,
+  teacherSpeaking: false,
+  micRms: 0,
+  teacherRms: 0,
+  sampleIndex: 0,
+  activeTeacherBuffer: "",
+  activeStudentBuffer: "",
+  activeTeacherEl: null,
+  activeStudentEl: null,
+  lastCompletedPhrase: "",
+};
+
+let client = null;
+let audioStreamer = null;
+let audioPlayer = null;
+let visualizerPhase = 0;
+
+// -------------------- Helpers --------------------
+function showToast(message, isError = false) {
+  const toast = document.createElement("div");
+  toast.className = `toast${isError ? " is-error" : ""}`;
+  toast.textContent = message;
+  el.toastRegion.appendChild(toast);
+  setTimeout(() => {
+    toast.remove();
+  }, 3800);
+}
+
+function updateNotesStats() {
+  const text = el.notesInput.value.trim();
+  const words = text ? text.split(/\s+/).length : 0;
+  el.notesStats.textContent = `${words} ${words === 1 ? "word" : "words"}`;
+  localStorage.setItem(STORAGE_KEYS.NOTES, el.notesInput.value);
+}
+
+function syncSettingsUI() {
+  el.apiKeyInput.value = state.apiKey;
+  el.modelSelect.value = MODEL_CATALOG[state.model] ? state.model : "gemini-4-live";
+  el.voiceSelect.value = state.voiceName;
+  el.vadSilenceSelect.value = String(state.vadSilenceMs);
+
+  el.activeModelChip.textContent = state.model;
+  el.apiKeyBanner.hidden = Boolean(state.apiKey.trim());
+  el.duplexHint.hidden = state.model !== "gemini-live-duplex-1";
+}
+
+function setStatus(status, labelText) {
+  el.statusPill.dataset.state = status;
+  el.statusText.textContent = labelText;
+}
+
+function updateVisualizerActivity() {
+  const micHot = state.isConnected && !state.isMuted && state.micRms > 0.015;
+  const teacherHot = state.isConnected && state.teacherSpeaking;
+
+  el.teacherChannel.dataset.active = String(teacherHot);
+  el.micChannel.dataset.active = String(state.isConnected && !state.isMuted);
+  el.micChannelLabel.textContent = !state.isConnected
+    ? "Mic Standby"
+    : state.isMuted
+      ? "Mic Muted"
+      : micHot
+        ? "Hearing You…"
+        : "Mic Listening (Full-Duplex)";
+
+  if (!state.isConnected) {
+    el.visualizerStage.dataset.activity = "idle";
+    if (!state.isConnecting) {
+      setStatus("offline", "Offline");
+      el.stageStateLabel.innerHTML =
+        "Tap <strong>Start Session</strong>, then paste notes &amp; keep writing hands-free";
+    }
+    return;
+  }
+
+  if (state.isPaused) {
+    el.visualizerStage.dataset.activity = "idle";
+    setStatus("paused", "Paused");
+    el.stageStateLabel.textContent = "Dictation paused — tap Resume or say 'resume'";
+    return;
+  }
+
+  if (teacherHot && micHot) {
+    el.visualizerStage.dataset.activity = "duplex";
+    setStatus("speaking", "Barge-in Ready");
+    el.stageStateLabel.textContent = "Full-Duplex active — interrupting immediately";
+  } else if (teacherHot) {
+    el.visualizerStage.dataset.activity = "speaking";
+    setStatus("speaking", "Teacher Speaking");
+    el.stageStateLabel.textContent =
+      "Dictating… speak 'repeat' or 'dheere bolo' anytime to interrupt";
+  } else {
+    el.visualizerStage.dataset.activity = "listening";
+    setStatus("listening", "Listening");
+    el.stageStateLabel.textContent =
+      "Waiting silently — write at your pace, then say 'haan' or 'next'";
+  }
+}
+
+function updateControlsEnabled() {
+  const live = state.isConnected;
+  const supportsClientText =
+    MODEL_CATALOG[state.model]?.supportsClientContent !== false;
+
+  el.muteMicBtn.disabled = !live;
+  el.sendNotesBtn.disabled = !live || !supportsClientText;
+  el.btnRepeatLast.disabled = !live || !supportsClientText;
+  el.btnSlower.disabled = !live || !supportsClientText;
+  el.btnPauseResume.disabled = !live || !supportsClientText;
+  el.btnNextLine.disabled = !live || !supportsClientText;
+  el.btnSpellWord.disabled = !live || !supportsClientText;
+  el.btnPreviousLine.disabled = !live || !supportsClientText;
+
+  el.sessionToggleBtn.classList.toggle("is-live", live);
+  el.sessionToggleLabel.textContent = state.isConnecting
+    ? "Connecting…"
+    : live
+      ? "End Session"
+      : "Start Dictation Session";
+
+  el.muteMicBtn.classList.toggle("is-muted", state.isMuted);
+  el.micOnIcon.hidden = state.isMuted;
+  el.micOffIcon.hidden = !state.isMuted;
+
+  el.pauseResumeIcon.textContent = state.isPaused ? "▶" : "⏸";
+  el.pauseResumeLabel.textContent = state.isPaused ? "Resume" : "Pause";
+  el.pauseResumeSub.textContent = state.isPaused
+    ? "Continue notes"
+    : "Hold dictation";
+}
+
+// -------------------- Live Transcript Rendering --------------------
+function removeEmptyPlaceholder() {
+  const empty = el.transcriptFeed.querySelector(".transcript-empty");
+  if (empty) empty.remove();
+}
+
+function appendOrUpdateTranscript(role, text, finished) {
+  const isStudent = role === "student";
+
+  if (isStudent) {
+    if (!state.activeStudentEl && text) {
+      removeEmptyPlaceholder();
+      const item = document.createElement("div");
+      item.className = "transcript-item is-student";
+      item.innerHTML = `<span class="transcript-role">You</span><span class="transcript-body"></span>`;
+      el.transcriptFeed.appendChild(item);
+      state.activeStudentEl = item.querySelector(".transcript-body");
+      state.activeStudentBuffer = "";
+    }
+    if (text) {
+      state.activeStudentBuffer += text;
+      if (state.activeStudentEl) {
+        state.activeStudentEl.textContent = state.activeStudentBuffer.trim();
+      }
+      el.transcriptFeed.scrollTop = el.transcriptFeed.scrollHeight;
+    }
+    if (finished) {
+      state.activeStudentEl = null;
+      state.activeStudentBuffer = "";
+    }
+    return;
+  }
+
+  // Teacher output transcription
+  if (!state.activeTeacherEl && text) {
+    removeEmptyPlaceholder();
+    const item = document.createElement("div");
+    item.className = "transcript-item is-teacher";
+    item.innerHTML = `<span class="transcript-role">Teacher</span><span class="transcript-body"></span>`;
+    el.transcriptFeed.appendChild(item);
+    state.activeTeacherEl = item.querySelector(".transcript-body");
+    state.activeTeacherBuffer = "";
+  }
+
+  if (text) {
+    state.activeTeacherBuffer += text;
+    const clean = state.activeTeacherBuffer.trim();
+    if (state.activeTeacherEl) {
+      state.activeTeacherEl.textContent = clean;
+    }
+    el.currentPhraseText.textContent = clean;
+    el.transcriptFeed.scrollTop = el.transcriptFeed.scrollHeight;
+  }
+
+  if (finished) {
+    if (state.activeTeacherBuffer.trim()) {
+      state.lastCompletedPhrase = state.activeTeacherBuffer.trim();
+    }
+    state.activeTeacherEl = null;
+    state.activeTeacherBuffer = "";
+  }
+}
+
+function finalizeOpenTranscripts() {
+  if (state.activeTeacherBuffer.trim()) {
+    state.lastCompletedPhrase = state.activeTeacherBuffer.trim();
+  }
+  state.activeTeacherEl = null;
+  state.activeTeacherBuffer = "";
+  state.activeStudentEl = null;
+  state.activeStudentBuffer = "";
+}
+
+// -------------------- Audio Visualizer Loop --------------------
+function renderVisualizer() {
+  const canvas = el.audioCanvas;
+  const ctx = canvas.getContext("2d");
+  const width = canvas.width;
+  const height = canvas.height;
+
+  ctx.clearRect(0, 0, width, height);
+  visualizerPhase += state.isConnected ? 0.08 : 0.025;
+
+  const midY = height / 2;
+  const teacherAmp = state.teacherSpeaking
+    ? Math.min(44, 10 + state.teacherRms * 220)
+    : state.isConnected
+      ? 3
+      : 1.5;
+
+  const micAmp =
+    state.isConnected && !state.isMuted
+      ? Math.min(36, 4 + state.micRms * 200)
+      : 0;
+
+  // Teacher waveform (Teal)
+  ctx.beginPath();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = state.teacherSpeaking
+    ? "#2dd4bf"
+    : state.isConnected
+      ? "rgba(45, 212, 191, 0.35)"
+      : "rgba(148, 163, 184, 0.25)";
+
+  for (let x = 0; x <= width; x += 4) {
+    const norm = x / width;
+    const envelope = Math.sin(norm * Math.PI);
+    const wave =
+      Math.sin(norm * 14 + visualizerPhase * 1.4) *
+      Math.cos(norm * 5 - visualizerPhase * 0.7);
+    const y = midY + wave * teacherAmp * envelope;
+    if (x === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  // Student Mic waveform (Amber)
+  if (micAmp > 0) {
+    ctx.beginPath();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle =
+      state.micRms > 0.015 ? "#fbbf24" : "rgba(251, 191, 36, 0.4)";
+
+    for (let x = 0; x <= width; x += 4) {
+      const norm = x / width;
+      const envelope = Math.sin(norm * Math.PI);
+      const wave =
+        Math.sin(norm * 20 - visualizerPhase * 1.8) *
+        Math.sin(norm * 7 + visualizerPhase);
+      const y = midY + wave * micAmp * envelope;
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  requestAnimationFrame(renderVisualizer);
+}
+
+// -------------------- Session Lifecycle --------------------
+async function startSession() {
+  if (!state.apiKey.trim()) {
+    openSettings();
+    showToast("Please paste your Gemini API Key first.", true);
+    return;
+  }
+
+  state.isConnecting = true;
+  state.isPaused = false;
+  setStatus("connecting", "Connecting…");
+  el.stageStateLabel.textContent = "Unlocking audio & connecting to Gemini Live…";
+  updateControlsEnabled();
+
+  try {
+    // 1. Initialize & resume AudioPlayer synchronously within user tap (critical for Android Chrome)
+    if (!audioPlayer) {
+      audioPlayer = new AudioPlayer((playing, rms) => {
+        state.teacherSpeaking = playing;
+        state.teacherRms = rms;
+        updateVisualizerActivity();
+      });
+    }
+    await audioPlayer.resume();
+    audioPlayer.setVolume(Number(el.volumeSlider.value));
+
+    // 2. Initialize & start 16kHz mic AudioStreamer
+    if (!audioStreamer) {
+      audioStreamer = new AudioStreamer(
+        (base64PCM) => {
+          if (client && client.connected && client.setupComplete) {
+            client.sendAudioChunk(base64PCM);
+          }
+        },
+        (rms) => {
+          state.micRms = rms;
+          updateVisualizerActivity();
+        }
+      );
+    }
+    await audioStreamer.start();
+    audioStreamer.setMuted(state.isMuted);
+
+    const micHz = Math.round(audioStreamer.getActualSampleRate() / 1000);
+    const outHz = Math.round(audioPlayer.getActualSampleRate() / 1000);
+    el.audioRouteChip.textContent = `Mic ${micHz}k→16k • Spk 24k→${outHz}k`;
+
+    // 3. Connect Gemini Live WebSocket
+    client = new GeminiLiveClient({
+      apiKey: state.apiKey,
+      model: state.model,
+      voiceName: state.voiceName,
+      silenceDurationMs: state.vadSilenceMs,
+      initialNotes: el.notesInput.value,
+      onStatusChange: (s) => {
+        if (s === "connecting") setStatus("connecting", "Connecting…");
+      },
+      onSetupComplete: () => {
+        state.isConnecting = false;
+        state.isConnected = true;
+        updateControlsEnabled();
+        updateVisualizerActivity();
+
+        const notes = el.notesInput.value.trim();
+        if (notes && MODEL_CATALOG[state.model]?.supportsClientContent !== false) {
+          client.sendNotesToTeacher(notes);
+          showToast("Connected! Notes sent to teacher.");
+        } else {
+          showToast("Connected! Paste notes & tap Send, or start speaking.");
+        }
+      },
+      onAudio: (base64PCM) => {
+        if (!state.isPaused && audioPlayer) {
+          audioPlayer.play(base64PCM);
+        }
+      },
+      onOutputTranscription: ({ text, finished }) => {
+        appendOrUpdateTranscript("teacher", text, finished);
+      },
+      onInputTranscription: ({ text, finished }) => {
+        appendOrUpdateTranscript("student", text, finished);
+      },
+      onInterrupted: () => {
+        // Immediate barge-in flush: clear ring buffer instantly
+        if (audioPlayer) {
+          audioPlayer.interrupt();
+        }
+        state.teacherSpeaking = false;
+        state.teacherRms = 0;
+        finalizeOpenTranscripts();
+        updateVisualizerActivity();
+      },
+      onTurnComplete: () => {
+        finalizeOpenTranscripts();
+        updateVisualizerActivity();
+      },
+      onGoAway: () => {
+        showToast("Session nearing server timeout — reconnect anytime.", false);
+      },
+      onError: (err) => {
+        console.error("Gemini Live Error:", err);
+        showToast(err.message || "Connection error", true);
+      },
+      onClose: () => {
+        teardownSession(false);
+      },
+    });
+
+    await client.connect();
+  } catch (err) {
+    console.error("Failed to start session:", err);
+    showToast(err.message || "Could not start session", true);
+    teardownSession(true);
+  }
+}
+
+function teardownSession(closeSocket = true) {
+  state.isConnecting = false;
+  state.isConnected = false;
+  state.isPaused = false;
+  state.teacherSpeaking = false;
+  state.teacherRms = 0;
+  state.micRms = 0;
+
+  if (closeSocket && client) {
+    client.disconnect(1000, "User stopped session");
+  }
+  client = null;
+
+  if (audioStreamer) {
+    audioStreamer.stop();
+  }
+  if (audioPlayer) {
+    audioPlayer.interrupt();
+  }
+
+  finalizeOpenTranscripts();
+  updateControlsEnabled();
+  updateVisualizerActivity();
+}
+
+// -------------------- Modal Controls --------------------
+function openSettings() {
+  syncSettingsUI();
+  el.settingsModal.hidden = false;
+  el.apiKeyInput.focus();
+}
+
+function closeSettings() {
+  el.settingsModal.hidden = true;
+}
+
+// -------------------- Event Listeners --------------------
+el.sessionToggleBtn.addEventListener("click", () => {
+  if (state.isConnecting) return;
+  if (state.isConnected) {
+    teardownSession(true);
+    showToast("Session ended.");
+  } else {
+    startSession();
+  }
+});
+
+el.muteMicBtn.addEventListener("click", () => {
+  if (!state.isConnected || !audioStreamer) return;
+  state.isMuted = !state.isMuted;
+  audioStreamer.setMuted(state.isMuted);
+  updateControlsEnabled();
+  updateVisualizerActivity();
+  showToast(state.isMuted ? "Microphone muted" : "Microphone active");
+});
+
+el.sendNotesBtn.addEventListener("click", () => {
+  if (!client || !client.connected) {
+    showToast("Start the dictation session first.", true);
+    return;
+  }
+  const notes = el.notesInput.value.trim();
+  if (!notes) {
+    showToast("Paste your study notes first.", true);
+    el.notesInput.focus();
+    return;
+  }
+  if (audioPlayer) {
+    audioPlayer.interrupt();
+  }
+  const ok = client.sendNotesToTeacher(notes);
+  if (ok) {
+    showToast("Notes sent to teacher!");
+  } else {
+    showToast("Restart session to load new notes in Duplex 1 mode.", true);
+  }
+});
+
+// Quick Fallback Controls
+el.btnRepeatLast.addEventListener("click", () => {
+  if (!client || !client.connected) return;
+  if (audioPlayer) audioPlayer.interrupt();
+  client.sendCommand("Repeat the exact previous phrase slowly.");
+});
+
+el.btnSlower.addEventListener("click", () => {
+  if (!client || !client.connected) return;
+  if (audioPlayer) audioPlayer.interrupt();
+  client.sendCommand("Dheere bolo, please speak slower and pause longer.");
+});
+
+el.btnNextLine.addEventListener("click", () => {
+  if (!client || !client.connected) return;
+  state.isPaused = false;
+  updateControlsEnabled();
+  updateVisualizerActivity();
+  client.sendCommand("Ho gaya, aage next phrase dictate karo.");
+});
+
+el.btnPauseResume.addEventListener("click", () => {
+  if (!client || !client.connected) return;
+  state.isPaused = !state.isPaused;
+  if (state.isPaused) {
+    if (audioPlayer) audioPlayer.interrupt();
+    client.sendCommand("Please pause dictation and wait silently until I tell you to resume.");
+  } else {
+    client.sendCommand("Resume dictation please, next phrase.");
+  }
+  updateControlsEnabled();
+  updateVisualizerActivity();
+});
+
+el.btnSpellWord.addEventListener("click", () => {
+  if (!client || !client.connected) return;
+  if (audioPlayer) audioPlayer.interrupt();
+  client.sendCommand("Spelling batao — please spell out the difficult word in the last phrase letter by letter.");
+});
+
+el.btnPreviousLine.addEventListener("click", () => {
+  if (!client || !client.connected) return;
+  if (audioPlayer) audioPlayer.interrupt();
+  client.sendCommand("Iske pehle kya bola? Please repeat the previous phrase clearly.");
+});
+
+el.volumeSlider.addEventListener("input", () => {
+  if (audioPlayer) {
+    audioPlayer.setVolume(Number(el.volumeSlider.value));
+  }
+});
+
+// Notes Input Actions
+el.notesInput.addEventListener("input", updateNotesStats);
+
+el.loadSampleBtn.addEventListener("click", () => {
+  const sample = SAMPLE_NOTES_LIST[state.sampleIndex % SAMPLE_NOTES_LIST.length];
+  state.sampleIndex++;
+  el.notesInput.value = sample.text;
+  updateNotesStats();
+  showToast(`Loaded sample: ${sample.title}`);
+});
+
+el.clearNotesBtn.addEventListener("click", () => {
+  el.notesInput.value = "";
+  updateNotesStats();
+});
+
+el.clearCaptionsBtn.addEventListener("click", () => {
+  finalizeOpenTranscripts();
+  el.currentPhraseText.textContent = "Waiting for teacher to begin dictating…";
+  el.transcriptFeed.innerHTML =
+    '<div class="transcript-empty">Spoken phrases and your voice cues will appear here as live captions so you can double-check any missed word.</div>';
+});
+
+// Settings Modal Events
+el.openSettingsBtn.addEventListener("click", openSettings);
+el.bannerAddKeyBtn.addEventListener("click", openSettings);
+el.closeSettingsBtn.addEventListener("click", closeSettings);
+
+el.settingsModal.addEventListener("click", (e) => {
+  if (e.target === el.settingsModal) closeSettings();
+});
+
+el.toggleKeyVisibilityBtn.addEventListener("click", () => {
+  const isPwd = el.apiKeyInput.type === "password";
+  el.apiKeyInput.type = isPwd ? "text" : "password";
+  el.toggleKeyVisibilityBtn.textContent = isPwd ? "Hide" : "Show";
+});
+
+el.clearKeyBtn.addEventListener("click", () => {
+  state.apiKey = "";
+  localStorage.removeItem(STORAGE_KEYS.API_KEY);
+  el.apiKeyInput.value = "";
+  syncSettingsUI();
+  showToast("Saved API Key cleared.");
+});
+
+el.settingsForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  state.apiKey = el.apiKeyInput.value.trim();
+  state.model = el.modelSelect.value;
+  state.voiceName = el.voiceSelect.value;
+  state.vadSilenceMs = Number(el.vadSilenceSelect.value);
+
+  if (state.apiKey) {
+    localStorage.setItem(STORAGE_KEYS.API_KEY, state.apiKey);
+  } else {
+    localStorage.removeItem(STORAGE_KEYS.API_KEY);
+  }
+  localStorage.setItem(STORAGE_KEYS.MODEL, state.model);
+  localStorage.setItem(STORAGE_KEYS.VOICE, state.voiceName);
+  localStorage.setItem(STORAGE_KEYS.VAD_SILENCE, String(state.vadSilenceMs));
+
+  syncSettingsUI();
+  updateControlsEnabled();
+  closeSettings();
+  showToast(
+    state.isConnected
+      ? "Settings saved — restart session to apply model/voice changes."
+      : "Settings saved!"
+  );
+});
+
+// -------------------- Init --------------------
+function init() {
+  const savedNotes = localStorage.getItem(STORAGE_KEYS.NOTES);
+  if (savedNotes !== null) {
+    el.notesInput.value = savedNotes;
+  } else {
+    el.notesInput.value = SAMPLE_NOTES_LIST[0].text;
+  }
+  updateNotesStats();
+  syncSettingsUI();
+  updateControlsEnabled();
+  updateVisualizerActivity();
+  requestAnimationFrame(renderVisualizer);
+}
+
+init();

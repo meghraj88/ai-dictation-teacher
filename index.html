@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F766E" />
+  <meta name="description" content="AI Dictation Teacher (Full-Duplex) — Hands-free, voice-controlled Gemini Live study note dictation with instant barge-in interruption." />
+  <title>AI Dictation Teacher (Full-Duplex)</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230F766E' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z'/%3E%3Cpath d='M19 10v2a7 7 0 0 1-14 0v-2'/%3E%3Cline x1='12' y1='19' x2='12' y2='22'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <h1>AI Dictation Teacher</h1>
+          <span class="brand-sub">Full-Duplex Notebook Companion</span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <div class="status-pill" id="statusPill" data-state="offline" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="statusText">Offline</span>
+        </div>
+        <button type="button" class="icon-btn" id="openSettingsBtn" aria-label="Open API Key and Model Settings" title="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- API Key Prompt Banner (shown automatically if missing) -->
+    <section class="key-banner" id="apiKeyBanner" hidden>
+      <div class="key-banner-copy">
+        <strong>Gemini API Key required</strong>
+        <span>Saved locally in your browser — never sent anywhere except Google Gemini Live.</span>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" id="bannerAddKeyBtn">Add API Key</button>
+    </section>
+
+    <main class="main-grid">
+      <!-- Left / Top Column: Live Duplex Stage + Captions + Controls -->
+      <div class="stage-column">
+        <!-- Live Full-Duplex Visualizer Card -->
+        <section class="card stage-card" aria-label="Live Full-Duplex Stage">
+          <div class="stage-meta">
+            <span class="meta-chip mono" id="activeModelChip">gemini-4-live</span>
+            <span class="meta-chip" id="audioRouteChip">16kHz Mic • 24kHz Audio</span>
+          </div>
+
+          <div class="visualizer-stage" id="visualizerStage" data-activity="idle">
+            <div class="pulse-ring ring-outer" aria-hidden="true"></div>
+            <div class="pulse-ring ring-inner" aria-hidden="true"></div>
+            <canvas id="audioCanvas" width="560" height="140" aria-label="Real-time teacher and student audio waveform"></canvas>
+            <div class="stage-state-label" id="stageStateLabel">
+              Tap <strong>Start Session</strong>, then paste notes &amp; keep writing hands-free
+            </div>
+          </div>
+
+          <!-- Dual Channel Activity Meters -->
+          <div class="channel-indicators">
+            <div class="channel-pill" id="teacherChannel" data-active="false">
+              <span class="channel-dot teacher-dot"></span>
+              <span>Teacher Speaking</span>
+            </div>
+            <div class="channel-pill" id="micChannel" data-active="false">
+              <span class="channel-dot mic-dot"></span>
+              <span id="micChannelLabel">Mic Standby</span>
+            </div>
+          </div>
+
+          <!-- Primary Session Actions -->
+          <div class="session-actions">
+            <button type="button" class="btn btn-primary btn-lg" id="sessionToggleBtn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="5 3 19 12 5 21 5 3"/>
+              </svg>
+              <span id="sessionToggleLabel">Start Dictation Session</span>
+            </button>
+            <button type="button" class="btn btn-outline btn-icon-lg" id="muteMicBtn" disabled aria-label="Mute or unmute microphone" title="Mute / Unmute Mic">
+              <svg id="micOnIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                <line x1="12" y1="19" x2="12" y2="22"/>
+              </svg>
+              <svg id="micOffIcon" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="2" y1="2" x2="22" y2="22"/>
+                <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/>
+                <path d="M5 10v2a7 7 0 0 0 12 5"/>
+                <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/>
+                <path d="M9 9v3a3 3 0 0 0 5.12 2.12"/>
+                <line x1="12" y1="19" x2="12" y2="22"/>
+              </svg>
+            </button>
+          </div>
+
+          <p class="handsfree-tip">
+            <strong>Hands-free Voice Cues:</strong> Say <em>“haan”</em>, <em>“aage”</em>, <em>“next”</em> to advance — or interrupt anytime with <em>“repeat”</em>, <em>“iske pehle kya bola?”</em>, <em>“spelling batao”</em>, or <em>“dheere bolo”</em>.
+          </p>
+        </section>
+
+        <!-- Live Caption / Subtitle Box -->
+        <section class="card caption-card" aria-label="Live Captions and Subtitles">
+          <div class="card-header">
+            <div class="card-title-group">
+              <h2>Live Subtitle &amp; Phrase Pad</h2>
+              <span class="badge-subtle">Real-time Transcript</span>
+            </div>
+            <button type="button" class="text-btn" id="clearCaptionsBtn">Clear</button>
+          </div>
+
+          <div class="current-phrase-box" id="currentPhraseBox">
+            <span class="phrase-kicker">Current Dictation</span>
+            <p class="current-phrase-text" id="currentPhraseText">
+              Waiting for teacher to begin dictating…
+            </p>
+          </div>
+
+          <div class="transcript-feed" id="transcriptFeed" aria-live="polite">
+            <div class="transcript-empty">
+              Spoken phrases and your voice cues will appear here as live captions so you can double-check any missed word.
+            </div>
+          </div>
+        </section>
+
+        <!-- Quick Touch Fallback Controls -->
+        <section class="card controls-card" aria-label="Quick Fallback Controls">
+          <div class="card-header">
+            <div class="card-title-group">
+              <h2>Quick Touch Fallbacks</h2>
+              <span class="badge-subtle">Optional when silent</span>
+            </div>
+          </div>
+
+          <div class="quick-controls-grid">
+            <button type="button" class="control-tile" id="btnRepeatLast" disabled>
+              <span class="tile-icon" aria-hidden="true">↺</span>
+              <span class="tile-title">Repeat Last</span>
+              <span class="tile-sub">Slowly repeat phrase</span>
+            </button>
+
+            <button type="button" class="control-tile" id="btnSlower" disabled>
+              <span class="tile-icon" aria-hidden="true">🐢</span>
+              <span class="tile-title">Slower</span>
+              <span class="tile-sub">Dheere bolo</span>
+            </button>
+
+            <button type="button" class="control-tile" id="btnPauseResume" disabled>
+              <span class="tile-icon" id="pauseResumeIcon" aria-hidden="true">⏸</span>
+              <span class="tile-title" id="pauseResumeLabel">Pause</span>
+              <span class="tile-sub" id="pauseResumeSub">Hold dictation</span>
+            </button>
+
+            <button type="button" class="control-tile tile-primary" id="btnNextLine" disabled>
+              <span class="tile-icon" aria-hidden="true">→</span>
+              <span class="tile-title">Next Line</span>
+              <span class="tile-sub">Haan / Aage</span>
+            </button>
+          </div>
+
+          <div class="secondary-chips">
+            <button type="button" class="chip-btn" id="btnSpellWord" disabled>Spell difficult word</button>
+            <button type="button" class="chip-btn" id="btnPreviousLine" disabled>Iske pehle kya bola?</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right / Bottom Column: Study Notes Notebook Input -->
+      <div class="notes-column">
+        <section class="card notes-card" aria-label="Study Notes Input">
+          <div class="card-header">
+            <div class="card-title-group">
+              <h2>Study Notes to Dictate</h2>
+              <span class="badge-subtle" id="notesStats">0 words</span>
+            </div>
+            <div class="preset-group">
+              <button type="button" class="text-btn" id="loadSampleBtn">Load Sample Notes</button>
+              <button type="button" class="text-btn" id="clearNotesBtn">Clear</button>
+            </div>
+          </div>
+
+          <p class="notes-helper">
+            Paste your textbook paragraph, class notes, or revision points below. The teacher will dictate one short 6–10 word phrase at a time and wait silently for you to write.
+          </p>
+
+          <div class="notebook-wrapper">
+            <textarea
+              id="notesInput"
+              class="notebook-textarea"
+              rows="12"
+              placeholder="Paste your chapter or study notes here...&#10;&#10;Example:&#10;Photosynthesis is the process by which green plants prepare their own food using sunlight, water, and carbon dioxide. Chlorophyll present in leaves traps solar energy..."
+            ></textarea>
+          </div>
+
+          <div class="notes-footer">
+            <div class="volume-control">
+              <label for="volumeSlider">Teacher Volume</label>
+              <input type="range" id="volumeSlider" min="0" max="1" step="0.05" value="1" />
+            </div>
+
+            <button type="button" class="btn btn-accent" id="sendNotesBtn" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="22" y1="2" x2="11" y2="13"/>
+                <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+              </svg>
+              <span>Send Notes to Teacher</span>
+            </button>
+          </div>
+
+          <p class="duplex-note" id="duplexHint" hidden>
+            <strong>Duplex 1 note:</strong> <code>gemini-live-duplex-1</code> reads notes seeded before connecting. To dictate updated notes, tap <em>End Session</em> and restart.
+          </p>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal" hidden role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settingsTitle">Session &amp; API Settings</h2>
+        <button type="button" class="icon-btn" id="closeSettingsBtn" aria-label="Close settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <form id="settingsForm" class="settings-form">
+        <div class="field">
+          <label for="apiKeyInput">Gemini API Key</label>
+          <div class="input-with-action">
+            <input
+              type="password"
+              id="apiKeyInput"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="AIza..."
+            />
+            <button type="button" class="text-btn" id="toggleKeyVisibilityBtn">Show</button>
+          </div>
+          <small class="field-hint">
+            Stored locally in <code>localStorage</code>. Get a key in Google AI Studio.
+          </small>
+        </div>
+
+        <div class="field">
+          <label for="modelSelect">Gemini Live Model</label>
+          <select id="modelSelect">
+            <option value="gemini-4-live">gemini-4-live (Free-tier compatible • BidiGenerateContent)</option>
+            <option value="gemini-live-1">gemini-live-1 (GA • 70+ Languages • BidiGenerateContent)</option>
+            <option value="gemini-live-duplex-1">gemini-live-duplex-1 (Full-Duplex Preview • Live Interactions)</option>
+          </select>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="voiceSelect">Teacher Voice</label>
+            <select id="voiceSelect">
+              <option value="Aoede">Aoede (Warm, clear)</option>
+              <option value="Kore">Kore (Calm, steady)</option>
+              <option value="Puck">Puck (Energetic)</option>
+              <option value="Charon">Charon (Deep, authoritative)</option>
+              <option value="Fenrir">Fenrir (Crisp)</option>
+              <option value="Fola">Fola (Live default)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="vadSilenceSelect">Pause Detection (VAD)</label>
+            <select id="vadSilenceSelect">
+              <option value="900">Fast (900ms)</option>
+              <option value="1200" selected>Balanced (1200ms)</option>
+              <option value="1800">Patient (1800ms)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" id="clearKeyBtn">Clear Key</button>
+          <button type="submit" class="btn btn-primary">Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast-region" id="toastRegion" aria-live="assertive"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
