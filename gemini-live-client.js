@@ -174,12 +174,25 @@ export class AudioStreamer {
     this.highPassFilter.type = "highpass";
     this.highPassFilter.frequency.value = 100;
 
+    // Gentle mic boost (2.2x) + compressor so quiet mobile mics reliably trigger Gemini VAD
+    this.micGainNode = this.audioContext.createGain();
+    this.micGainNode.gain.value = 2.2;
+
+    this.compressorNode = this.audioContext.createDynamicsCompressor();
+    this.compressorNode.threshold.value = -18;
+    this.compressorNode.knee.value = 12;
+    this.compressorNode.ratio.value = 4;
+    this.compressorNode.attack.value = 0.005;
+    this.compressorNode.release.value = 0.1;
+
     // Route through a 0-gain node to destination so WebKit/Safari/Android always pulls process()
     this.silentGain = this.audioContext.createGain();
     this.silentGain.gain.value = 0;
 
     this.sourceNode.connect(this.highPassFilter);
-    this.highPassFilter.connect(this.workletNode);
+    this.highPassFilter.connect(this.micGainNode);
+    this.micGainNode.connect(this.compressorNode);
+    this.compressorNode.connect(this.workletNode);
     this.workletNode.connect(this.silentGain);
     this.silentGain.connect(this.audioContext.destination);
 
@@ -221,6 +234,24 @@ export class AudioStreamer {
         // Ignore
       }
       this.highPassFilter = null;
+    }
+
+    if (this.micGainNode) {
+      try {
+        this.micGainNode.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.micGainNode = null;
+    }
+
+    if (this.compressorNode) {
+      try {
+        this.compressorNode.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.compressorNode = null;
     }
 
     if (this.workletNode) {

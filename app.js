@@ -398,6 +398,182 @@ function renderVisualizer() {
   requestAnimationFrame(renderVisualizer);
 }
 
+let sessionReadyAt = 0;
+let lastServerResponseAt = 0;
+let speechRecognition = null;
+let pendingCommandTimer = null;
+let lastFallbackCmdAt = 0;
+
+function matchVoiceCommand(transcript) {
+  const t = (transcript || "").toLowerCase().trim();
+  if (!t) return null;
+
+  // Interrupt / Repeat / Slower / Spelling commands (valid anytime, even while teacher speaks)
+  if (/(repeat|again|dobara|phir se|fir se|wapas|vapas)/.test(t)) {
+    return {
+      id: "repeat",
+      interrupts: true,
+      label: "Repeat",
+      prompt: "Student said 'repeat'. Immediately stop and repeat the exact previous phrase slowly and clearly.",
+    };
+  }
+  if (/(iske pehle|pehle kya|pichla|last line|previous)/.test(t)) {
+    return {
+      id: "previous",
+      interrupts: true,
+      label: "Iske pehle kya bola?",
+      prompt: "Student asked 'iske pehle kya bola?'. Repeat the previous phrase clearly.",
+    };
+  }
+  if (/(spelling|spell|speling|akshar)/.test(t)) {
+    return {
+      id: "spelling",
+      interrupts: true,
+      label: "Spelling batao",
+      prompt: "Student asked 'spelling batao'. Spell out the difficult word from the last phrase letter by letter.",
+    };
+  }
+  if (/(dheere|slow|slower|aaram se|aram se)/.test(t)) {
+    return {
+      id: "slower",
+      interrupts: true,
+      label: "Dheere bolo",
+      prompt: "Student said 'dheere bolo'. Speak more slowly and clearly, then repeat the last phrase.",
+    };
+  }
+  if (/(pause|ruko|hold|wait|ek minute|stop)/.test(t)) {
+    return {
+      id: "pause",
+      interrupts: true,
+      label: "Pause",
+      prompt: "Student said 'ruko / pause'. Pause dictation and wait silently until the student says resume or next.",
+    };
+  }
+  if (/(resume|continue|chalu|shuru)/.test(t)) {
+    return {
+      id: "resume",
+      interrupts: false,
+      label: "Resume",
+      prompt: "Student said 'resume'. Continue dictating the next short phrase from the notes.",
+    };
+  }
+
+  // Advance commands (only trigger fallback when teacher is NOT mid-sentence, to avoid speaker bleed)
+  if (/\b(next|aage|age|haan|han|yes|done|ho gaya|hogaya|likh liya|ok|okay)\b/.test(t)) {
+    return {
+      id: "next",
+      interrupts: false,
+      label: "Next",
+      prompt: "Student said 'next / haan'. Dictate the next short 6-10 word phrase from the notes, then pause silently.",
+    };
+  }
+
+  return null;
+}
+
+function stopVoiceCommandAssist() {
+  if (pendingCommandTimer) {
+    clearTimeout(pendingCommandTimer);
+    pendingCommandTimer = null;
+  }
+  if (speechRecognition) {
+    const rec = speechRecognition;
+    speechRecognition = null;
+    rec.onend = null;
+    rec.onerror = null;
+    rec.onresult = null;
+    try {
+      rec.stop();
+    } catch {
+      // Ignore stop errors
+    }
+  }
+}
+
+function startVoiceCommandAssist() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR || speechRecognition || !state.isConnected || state.isMuted) {
+    return;
+  }
+  if (MODEL_CATALOG[state.model]?.supportsClientContent === false) {
+    return;
+  }
+
+  try {
+    const rec = new SR();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = "en-IN";
+    rec.maxAlternatives = 1;
+
+    rec.onresult = (event) => {
+      if (!state.isConnected || state.isMuted || !client || !client.connected) return;
+      const latest = event.results[event.results.length - 1];
+      if (!latest || !latest[0]) return;
+
+      const spoken = latest[0].transcript || "";
+      const cmd = matchVoiceCommand(spoken);
+      if (!cmd) return;
+
+      // Do not trigger 'next' from teacher's own speaker audio while teacher is speaking
+      if (!cmd.interrupts && state.teacherSpeaking) return;
+
+      const detectedAt = Date.now();
+      if (detectedAt - lastFallbackCmdAt < 1200) return;
+
+      if (pendingCommandTimer) clearTimeout(pendingCommandTimer);
+
+      // Give Gemini's native audio VAD 450ms to respond first; if it doesn't, send explicit cue
+      pendingCommandTimer = setTimeout(() => {
+        pendingCommandTimer = null;
+        if (!state.isConnected || !client || !client.connected) return;
+        if (lastServerResponseAt >= detectedAt - 150) return;
+
+        lastFallbackCmdAt = Date.now();
+        if (cmd.interrupts && audioPlayer) {
+          audioPlayer.interrupt();
+        }
+        if (cmd.id === "pause") {
+          state.isPaused = true;
+          updateControlsEnabled();
+          updateVisualizerActivity();
+        } else if (cmd.id === "next" || cmd.id === "resume") {
+          state.isPaused = false;
+          updateControlsEnabled();
+          updateVisualizerActivity();
+        }
+        appendOrUpdateTranscript("student", `${spoken.trim()} (${cmd.label})`, true);
+        client.sendCommand(cmd.prompt);
+      }, 450);
+    };
+
+    rec.onerror = (ev) => {
+      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+        stopVoiceCommandAssist();
+      }
+    };
+
+    rec.onend = () => {
+      if (speechRecognition === rec && state.isConnected && !state.isMuted) {
+        setTimeout(() => {
+          if (speechRecognition === rec && state.isConnected && !state.isMuted) {
+            try {
+              rec.start();
+            } catch {
+              // Ignore restart race
+            }
+          }
+        }, 250);
+      }
+    };
+
+    speechRecognition = rec;
+    rec.start();
+  } catch {
+    speechRecognition = null;
+  }
+}
+
 // -------------------- Session Lifecycle --------------------
 async function startSession() {
   if (!state.apiKey.trim()) {
@@ -409,6 +585,8 @@ async function startSession() {
   showSessionError("");
   state.isConnecting = true;
   state.isPaused = false;
+  sessionReadyAt = 0;
+  lastServerResponseAt = 0;
   setStatus("connecting", "Connecting…");
   el.stageStateLabel.textContent = "Unlocking audio & connecting to Gemini Live…";
   updateControlsEnabled();
@@ -437,6 +615,10 @@ async function startSession() {
       audioStreamer = new AudioStreamer(
         (base64PCM) => {
           if (client && client.connected && client.setupComplete) {
+            // Suppress initial 400ms tap thump after setupComplete so initial greeting/notes aren't cut off
+            if (sessionReadyAt && Date.now() - sessionReadyAt < 400) {
+              return;
+            }
             client.sendAudioChunk(base64PCM);
             if (client.totalAudioChunksSent % 10 === 1) {
               updatePacketStats();
@@ -466,11 +648,13 @@ async function startSession() {
         if (s === "connecting") setStatus("connecting", "Connecting…");
       },
       onSetupComplete: () => {
+        sessionReadyAt = Date.now();
         state.isConnecting = false;
         state.isConnected = true;
         updateControlsEnabled();
         updateVisualizerActivity();
         updatePacketStats();
+        startVoiceCommandAssist();
 
         const notes = el.notesInput.value.trim();
         if (notes && MODEL_CATALOG[state.model]?.supportsClientContent !== false) {
@@ -486,6 +670,11 @@ async function startSession() {
         }
       },
       onAudio: (base64PCM) => {
+        lastServerResponseAt = Date.now();
+        if (pendingCommandTimer) {
+          clearTimeout(pendingCommandTimer);
+          pendingCommandTimer = null;
+        }
         if (!state.isPaused && audioPlayer) {
           audioPlayer.play(base64PCM);
           if (client && client.totalAudioChunksReceived % 5 === 1) {
@@ -494,12 +683,18 @@ async function startSession() {
         }
       },
       onOutputTranscription: ({ text, finished }) => {
+        lastServerResponseAt = Date.now();
+        if (pendingCommandTimer) {
+          clearTimeout(pendingCommandTimer);
+          pendingCommandTimer = null;
+        }
         appendOrUpdateTranscript("teacher", text, finished);
       },
       onInputTranscription: ({ text, finished }) => {
         appendOrUpdateTranscript("student", text, finished);
       },
       onInterrupted: () => {
+        lastServerResponseAt = Date.now();
         // Immediate barge-in flush: clear ring buffer instantly
         if (audioPlayer) {
           audioPlayer.interrupt();
@@ -544,6 +739,7 @@ async function startSession() {
 }
 
 function teardownSession(closeSocket = true) {
+  stopVoiceCommandAssist();
   state.isConnecting = false;
   state.isConnected = false;
   state.isPaused = false;
@@ -594,6 +790,11 @@ el.muteMicBtn.addEventListener("click", () => {
   if (!state.isConnected || !audioStreamer) return;
   state.isMuted = !state.isMuted;
   audioStreamer.setMuted(state.isMuted);
+  if (state.isMuted) {
+    stopVoiceCommandAssist();
+  } else {
+    startVoiceCommandAssist();
+  }
   updateControlsEnabled();
   updateVisualizerActivity();
   showToast(state.isMuted ? "Microphone muted" : "Microphone active");
