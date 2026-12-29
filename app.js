@@ -75,6 +75,14 @@ const el = {
   btnNextLine: document.getElementById("btnNextLine"),
   btnSpellWord: document.getElementById("btnSpellWord"),
   btnPreviousLine: document.getElementById("btnPreviousLine"),
+  sessionErrorBox: document.getElementById("sessionErrorBox"),
+  pktStats: document.getElementById("pktStats"),
+  vadStatusChip: document.getElementById("vadStatusChip"),
+  askTeacherForm: document.getElementById("askTeacherForm"),
+  askTeacherInput: document.getElementById("askTeacherInput"),
+  askTeacherBtn: document.getElementById("askTeacherBtn"),
+  googleLensBtn: document.getElementById("googleLensBtn"),
+  pasteNotesBtn: document.getElementById("pasteNotesBtn"),
   notesInput: document.getElementById("notesInput"),
   notesStats: document.getElementById("notesStats"),
   loadSampleBtn: document.getElementById("loadSampleBtn"),
@@ -193,6 +201,22 @@ function updateVisualizerActivity() {
   }
 }
 
+function showSessionError(msg) {
+  if (!msg) {
+    el.sessionErrorBox.hidden = true;
+    el.sessionErrorBox.textContent = "";
+    return;
+  }
+  el.sessionErrorBox.textContent = msg;
+  el.sessionErrorBox.hidden = false;
+}
+
+function updatePacketStats() {
+  const sent = client ? client.totalAudioChunksSent : 0;
+  const recv = client ? client.totalAudioChunksReceived : 0;
+  el.pktStats.textContent = `Mic sent: ${sent} • Audio recv: ${recv}`;
+}
+
 function updateControlsEnabled() {
   const live = state.isConnected;
   const supportsClientText =
@@ -206,6 +230,8 @@ function updateControlsEnabled() {
   el.btnNextLine.disabled = !live || !supportsClientText;
   el.btnSpellWord.disabled = !live || !supportsClientText;
   el.btnPreviousLine.disabled = !live || !supportsClientText;
+  el.askTeacherInput.disabled = !live || !supportsClientText;
+  el.askTeacherBtn.disabled = !live || !supportsClientText;
 
   el.sessionToggleBtn.classList.toggle("is-live", live);
   el.sessionToggleLabel.textContent = state.isConnecting
@@ -372,6 +398,7 @@ async function startSession() {
     return;
   }
 
+  showSessionError("");
   state.isConnecting = true;
   state.isPaused = false;
   setStatus("connecting", "Connecting…");
@@ -396,6 +423,9 @@ async function startSession() {
         (base64PCM) => {
           if (client && client.connected && client.setupComplete) {
             client.sendAudioChunk(base64PCM);
+            if (client.totalAudioChunksSent % 10 === 1) {
+              updatePacketStats();
+            }
           }
         },
         (rms) => {
@@ -426,18 +456,27 @@ async function startSession() {
         state.isConnected = true;
         updateControlsEnabled();
         updateVisualizerActivity();
+        updatePacketStats();
 
         const notes = el.notesInput.value.trim();
         if (notes && MODEL_CATALOG[state.model]?.supportsClientContent !== false) {
           client.sendNotesToTeacher(notes);
           showToast("Connected! Notes sent to teacher.");
+        } else if (MODEL_CATALOG[state.model]?.supportsClientContent !== false) {
+          client.sendCommand(
+            "Namaste Teacher! Greet me briefly in 1 short sentence and ask me to paste my notes or ask any question."
+          );
+          showToast("Connected! Speak anytime or paste notes.");
         } else {
-          showToast("Connected! Paste notes & tap Send, or start speaking.");
+          showToast("Connected in Full-Duplex mode! Speak anytime.");
         }
       },
       onAudio: (base64PCM) => {
         if (!state.isPaused && audioPlayer) {
           audioPlayer.play(base64PCM);
+          if (client && client.totalAudioChunksReceived % 5 === 1) {
+            updatePacketStats();
+          }
         }
       },
       onOutputTranscription: ({ text, finished }) => {
@@ -459,15 +498,23 @@ async function startSession() {
       onTurnComplete: () => {
         finalizeOpenTranscripts();
         updateVisualizerActivity();
+        updatePacketStats();
       },
       onGoAway: () => {
         showToast("Session nearing server timeout — reconnect anytime.", false);
       },
       onError: (err) => {
         console.error("Gemini Live Error:", err);
-        showToast(err.message || "Connection error", true);
+        const msg = err.message || "Connection error";
+        showSessionError(msg);
+        showToast(msg, true);
       },
-      onClose: () => {
+      onClose: (info) => {
+        if (info && info.code && info.code !== 1000) {
+          showSessionError(
+            `Disconnected (code ${info.code}${info.reason ? `: ${info.reason}` : ""})`
+          );
+        }
         teardownSession(false);
       },
     });
@@ -475,7 +522,9 @@ async function startSession() {
     await client.connect();
   } catch (err) {
     console.error("Failed to start session:", err);
-    showToast(err.message || "Could not start session", true);
+    const msg = err.message || "Could not start session";
+    showSessionError(msg);
+    showToast(msg, true);
     teardownSession(true);
   }
 }
@@ -558,6 +607,50 @@ el.sendNotesBtn.addEventListener("click", () => {
   }
 });
 
+el.askTeacherForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!client || !client.connected) return;
+  const query = el.askTeacherInput.value.trim();
+  if (!query) return;
+  if (audioPlayer) {
+    audioPlayer.interrupt();
+  }
+  appendOrUpdateTranscript("student", query, true);
+  client.sendCommand(query);
+  el.askTeacherInput.value = "";
+});
+
+// Google Lens Launcher & Clipboard Paste
+el.googleLensBtn.addEventListener("click", (e) => {
+  const isAndroid = /Android/i.test(navigator.userAgent || "");
+  if (isAndroid) {
+    e.preventDefault();
+    window.location.href =
+      "intent://lens.google.com/#Intent;scheme=https;package=com.google.ar.lens;S.browser_fallback_url=https%3A%2F%2Flens.google.com%2F;end";
+  }
+});
+
+el.pasteNotesBtn.addEventListener("click", async () => {
+  try {
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      el.notesInput.focus();
+      showToast("Tap inside the notes box and press Paste.", false);
+      return;
+    }
+    const text = await navigator.clipboard.readText();
+    if (!text || !text.trim()) {
+      showToast("Clipboard is empty — copy text in Google Lens first.", true);
+      return;
+    }
+    el.notesInput.value = text.trim();
+    updateNotesStats();
+    showToast("Scanned notes pasted! Tap Send Notes to Teacher.");
+  } catch {
+    el.notesInput.focus();
+    showToast("Clipboard permission blocked — tap inside notes & paste.", false);
+  }
+});
+
 // Quick Fallback Controls
 el.btnRepeatLast.addEventListener("click", () => {
   if (!client || !client.connected) return;
@@ -573,6 +666,7 @@ el.btnSlower.addEventListener("click", () => {
 
 el.btnNextLine.addEventListener("click", () => {
   if (!client || !client.connected) return;
+  if (audioPlayer) audioPlayer.interrupt();
   state.isPaused = false;
   updateControlsEnabled();
   updateVisualizerActivity();

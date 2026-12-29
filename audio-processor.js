@@ -128,10 +128,16 @@ class PCMPlaybackProcessor extends AudioWorkletProcessor {
         return;
       }
 
-      if (msg instanceof Float32Array) {
-        this.enqueueSamples(msg);
-      } else if (msg && msg.type === "pcm" && msg.samples instanceof Float32Array) {
-        this.enqueueSamples(msg.samples);
+      if (msg instanceof Float32Array || ArrayBuffer.isView(msg)) {
+        this.enqueueSamples(
+          msg instanceof Float32Array ? msg : new Float32Array(msg.buffer)
+        );
+      } else if (msg && msg.type === "pcm" && msg.samples) {
+        const samples =
+          msg.samples instanceof Float32Array
+            ? msg.samples
+            : new Float32Array(msg.samples);
+        this.enqueueSamples(samples);
       }
     };
   }

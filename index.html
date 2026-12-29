@@ -84,6 +84,13 @@
             </div>
           </div>
 
+          <!-- Persistent Error / Diagnostics Strip -->
+          <div class="session-error-box" id="sessionErrorBox" hidden role="alert"></div>
+          <div class="diagnostics-bar mono" id="diagnosticsBar">
+            <span id="pktStats">Mic sent: 0 • Audio recv: 0</span>
+            <span id="vadStatusChip">Barge-in: High</span>
+          </div>
+
           <!-- Primary Session Actions -->
           <div class="session-actions">
             <button type="button" class="btn btn-primary btn-lg" id="sessionToggleBtn">
@@ -110,7 +117,7 @@
           </div>
 
           <p class="handsfree-tip">
-            <strong>Hands-free Voice Cues:</strong> Say <em>“haan”</em>, <em>“aage”</em>, <em>“next”</em> to advance — or interrupt anytime with <em>“repeat”</em>, <em>“iske pehle kya bola?”</em>, <em>“spelling batao”</em>, or <em>“dheere bolo”</em>.
+            <strong>Hands-free Voice Cues:</strong> Say <em>“haan”</em>, <em>“aage”</em>, <em>“next”</em> to advance — or interrupt anytime with <em>“repeat”</em>, <em>“iske pehle kya bola?”</em>, <em>“spelling batao”</em>, <em>“dheere bolo”</em>, or ask any question!
           </p>
         </section>
 
@@ -136,6 +143,16 @@
               Spoken phrases and your voice cues will appear here as live captions so you can double-check any missed word.
             </div>
           </div>
+
+          <form class="ask-teacher-form" id="askTeacherForm">
+            <input
+              type="text"
+              id="askTeacherInput"
+              placeholder="Ask any doubt or type 'repeat', 'haan'..."
+              disabled
+            />
+            <button type="submit" class="btn btn-primary btn-sm" id="askTeacherBtn" disabled>Ask</button>
+          </form>
         </section>
 
         <!-- Quick Touch Fallback Controls -->
@@ -194,8 +211,28 @@
             </div>
           </div>
 
+          <!-- Google Lens Scan & Clipboard Paste Bar -->
+          <div class="scan-toolbar">
+            <a
+              href="https://lens.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-lens btn-sm"
+              id="googleLensBtn"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                <circle cx="12" cy="13" r="4"/>
+              </svg>
+              <span>Scan with Google Lens</span>
+            </a>
+            <button type="button" class="btn btn-outline btn-sm" id="pasteNotesBtn">
+              Paste Scanned Text
+            </button>
+          </div>
+
           <p class="notes-helper">
-            Paste your textbook paragraph, class notes, or revision points below. The teacher will dictate one short 6–10 word phrase at a time and wait silently for you to write.
+            Scan notebook/book pages with <strong>Google Lens</strong>, copy the text, and tap <strong>Paste Scanned Text</strong> — or paste notes manually below.
           </p>
 
           <div class="notebook-wrapper">

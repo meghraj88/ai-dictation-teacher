@@ -9,7 +9,7 @@
  */
 
 export const TEACHER_SYSTEM_INSTRUCTION =
-  "You are a patient, supportive Indian school teacher dictating notes to a student writing in a physical notebook. Speak in natural Hinglish/Hindi (or English if the notes are in English). Read the provided notes ONE short phrase or sentence at a time (around 6–10 words), then pause silently and wait for the student to finish writing. When the student says 'haan', 'aage', 'next', or 'ho gaya', dictate the next phrase. If the student interrupts and asks 'iske pehle kya bola?', 'repeat', 'spelling batao', or 'dheere bolo', immediately stop, repeat the exact previous phrase slowly, or spell out the difficult word clearly. Never rush ahead on your own.";
+  "You are a patient, supportive Indian school teacher dictating notes to a student writing in a physical notebook. Speak in natural Hinglish/Hindi (or English if the notes are in English). Read the provided notes ONE short phrase or sentence at a time (around 6–10 words), then pause silently and wait for the student to finish writing. When the student says 'haan', 'aage', 'next', or 'ho gaya', dictate the next phrase. If the student interrupts and asks 'iske pehle kya bola?', 'repeat', 'spelling batao', or 'dheere bolo', immediately stop, repeat the exact previous phrase slowly, or spell out the difficult word clearly. Never rush ahead on your own. If the student asks any general question or doubt about the topic or anything else, answer it clearly and warmly like a helpful teacher in Hinglish/Hindi, then pause and wait before continuing dictation. Always sound like a warm, real human classroom teacher—never robotic, formal, or AI-like.";
 
 export const MODEL_CATALOG = {
   "gemini-4-live": {
@@ -69,6 +69,7 @@ export class AudioStreamer {
     this.onLevel = onLevel;
     this.audioContext = null;
     this.workletNode = null;
+    this.silentGain = null;
     this.mediaStream = null;
     this.sourceNode = null;
     this.isStreaming = false;
@@ -77,6 +78,9 @@ export class AudioStreamer {
   }
 
   async initContext() {
+    if (this.audioContext && this.audioContext.state === "closed") {
+      this.audioContext = null;
+    }
     if (!this.audioContext) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       try {
@@ -135,7 +139,14 @@ export class AudioStreamer {
     };
 
     this.sourceNode = this.audioContext.createMediaStreamSource(this.mediaStream);
+    // Route through a 0-gain node to destination so WebKit/Safari/Android always pulls process()
+    this.silentGain = this.audioContext.createGain();
+    this.silentGain.gain.value = 0;
+
     this.sourceNode.connect(this.workletNode);
+    this.workletNode.connect(this.silentGain);
+    this.silentGain.connect(this.audioContext.destination);
+
     this.workletNode.port.postMessage({ muted: this.isMuted });
     this.isStreaming = true;
     return true;
@@ -174,6 +185,15 @@ export class AudioStreamer {
         // Ignore
       }
       this.workletNode = null;
+    }
+
+    if (this.silentGain) {
+      try {
+        this.silentGain.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.silentGain = null;
     }
 
     if (this.mediaStream) {
@@ -544,6 +564,8 @@ export class GeminiLiveClient {
             disabled: false,
             silenceDurationMs: this.silenceDurationMs,
             prefixPaddingMs: 300,
+            startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+            endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
           },
           activityHandling: "START_OF_ACTIVITY_INTERRUPTS",
         },
@@ -762,12 +784,10 @@ export class GeminiLiveClient {
     } else {
       this._sendJson({
         realtimeInput: {
-          mediaChunks: [
-            {
-              mimeType: "audio/pcm;rate=16000",
-              data: base64PCM,
-            },
-          ],
+          audio: {
+            mimeType: "audio/pcm;rate=16000",
+            data: base64PCM,
+          },
         },
       });
     }
@@ -807,22 +827,17 @@ export class GeminiLiveClient {
   }
 
   /**
-   * Send a quick fallback command (Repeat, Slower, Pause, Next Line) via clientContent
+   * Send a quick fallback command or question mid-session via realtimeInput.text
    */
   sendCommand(commandText) {
-    if (!commandText) return false;
+    const clean = (commandText || "").trim();
+    if (!clean) return false;
     if (this.transport === "interactions") {
       return false;
     }
     return this._sendJson({
-      clientContent: {
-        turns: [
-          {
-            role: "user",
-            parts: [{ text: commandText }],
-          },
-        ],
-        turnComplete: true,
+      realtimeInput: {
+        text: clean,
       },
     });
   }
