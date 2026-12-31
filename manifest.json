@@ -1,0 +1,25 @@
+{
+  "name": "AI Dictation Teacher (Full-Duplex)",
+  "short_name": "Dictation Teacher",
+  "description": "Patient Indian school teacher dictating study notes phrase by phrase with live voice interruption, camera vision, and screen reading.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#0f766e",
+  "background_color": "#f7f4ee",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

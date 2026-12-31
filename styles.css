@@ -1307,3 +1307,83 @@ body {
     min-height: 440px;
   }
 }
+
+/* PWA Install & Live Vision (Camera / Screen Share) */
+.btn-install {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border: 1px solid rgba(15, 118, 110, 0.28);
+  font-weight: 600;
+}
+
+.btn-install:hover:not(:disabled) {
+  background: rgba(15, 118, 110, 0.16);
+}
+
+.btn-install svg,
+.vision-controls-row .btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.vision-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.vision-btn {
+  flex: 1 1 130px;
+}
+
+.vision-btn.is-active {
+  background: var(--primary);
+  color: #ffffff;
+  border-color: var(--primary);
+}
+
+.video-preview-card {
+  margin-top: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: #111827;
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+
+.video-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #1f2937;
+  color: #f9fafb;
+}
+
+.video-live-badge {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #6ee7b7;
+  letter-spacing: 0.03em;
+}
+
+.video-preview-bar .btn-outline {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f9fafb;
+  border-color: rgba(255, 255, 255, 0.24);
+  padding: 4px 10px;
+  font-size: 0.74rem;
+}
+
+#liveVideoPreview {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  background: #0b0f17;
+}
+

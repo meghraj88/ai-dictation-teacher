@@ -9,7 +9,7 @@
  */
 
 export const TEACHER_SYSTEM_INSTRUCTION =
-  "You are a patient, supportive Indian school teacher dictating notes to a student writing in a physical notebook. Speak in natural Hinglish/Hindi (or English if the notes are in English). Read the provided notes ONE short phrase or sentence at a time (around 6–10 words), then pause silently and wait for the student to finish writing. When the student says 'haan', 'aage', 'next', or 'ho gaya', dictate the next phrase. If the student interrupts and asks 'iske pehle kya bola?', 'repeat', 'spelling batao', or 'dheere bolo', immediately stop, repeat the exact previous phrase slowly, or spell out the difficult word clearly. Never rush ahead on your own. If the student asks any general question or doubt about the topic or anything else, answer it clearly and warmly like a helpful teacher in Hinglish/Hindi, then pause and wait before continuing dictation. Always sound like a warm, real human classroom teacher—never robotic, formal, or AI-like.";
+  "You are a patient, supportive Indian school teacher dictating notes to a student writing in a physical notebook. Speak in natural Hinglish/Hindi (or English if the notes are in English). Read the provided notes ONE short phrase or sentence at a time (around 6–10 words), then pause silently and wait for the student to finish writing. When the student says 'haan', 'aage', 'next', or 'ho gaya', dictate the next phrase. If the student interrupts and asks 'iske pehle kya bola?', 'repeat', 'spelling batao', or 'dheere bolo', immediately stop, repeat the exact previous phrase slowly, or spell out the difficult word clearly. Never rush ahead on your own. If the student turns on their Live Camera or Screen Share, you can see their notebook, textbook page, or shared screen in real time—read text directly from what you see or dictate it phrase by phrase when asked. If the student asks any general question or doubt about the topic, homework, or what is visible on camera/screen, answer it clearly and warmly like a helpful teacher in Hinglish/Hindi, then pause and wait before continuing dictation. Always sound like a warm, real human classroom teacher—never robotic, formal, or AI-like.";
 
 export const MODEL_CATALOG = {
   "gemini-4-live": {
@@ -452,6 +452,7 @@ export class GeminiLiveClient {
 
     this.totalAudioChunksSent = 0;
     this.totalAudioChunksReceived = 0;
+    this.totalVideoFramesSent = 0;
     this._duplexKeepaliveTimer = null;
     this._lastAudioSentAt = 0;
 
@@ -654,6 +655,7 @@ export class GeminiLiveClient {
             endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
           },
           activityHandling: "START_OF_ACTIVITY_INTERRUPTS",
+          turnCoverage: "TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO",
         },
       },
     };
@@ -880,6 +882,29 @@ export class GeminiLiveClient {
   }
 
   /**
+   * Stream 1 FPS JPEG frame from Live Camera or Screen Share to Gemini Live
+   */
+  sendVideoFrame(base64Jpeg, mimeType = "image/jpeg") {
+    if (!this.connected || !this.setupComplete || !base64Jpeg) return false;
+    this.totalVideoFramesSent++;
+
+    if (this.transport === "interactions") {
+      return this._sendJson({
+        event_type: "input.video.append",
+        data: base64Jpeg,
+      });
+    }
+    return this._sendJson({
+      realtimeInput: {
+        video: {
+          mimeType,
+          data: base64Jpeg,
+        },
+      },
+    });
+  }
+
+  /**
    * Inject pasted study notes via clientContent (turnComplete: true)
    */
   sendNotesToTeacher(notesText, startPhraseNum = 1, phrases = null) {
@@ -1008,4 +1033,196 @@ export async function extractNotesFromImageBase64(
     throw new Error("No readable text found in this photo.");
   }
   return text;
+}
+
+/**
+ * LiveVideoStreamer - Captures Live Camera (getUserMedia) or Screen Share (getDisplayMedia)
+ * and encodes 1 FPS JPEG frames into Gemini Live via realtimeInput.video.
+ */
+export class LiveVideoStreamer {
+  constructor({ onFrame, onEnded, onError } = {}) {
+    this.onFrame = onFrame || (() => {});
+    this.onEnded = onEnded || (() => {});
+    this.onError = onError || (() => {});
+    this.stream = null;
+    this.videoEl = null;
+    this.canvas = document.createElement("canvas");
+    this.ctx = this.canvas.getContext("2d", { willReadFrequently: false });
+    this._timer = null;
+    this._initialTimer = null;
+    this._mode = null; // "camera" | "screen"
+    this._facingMode = "environment";
+    this._maxDimension = 768;
+    this._quality = 0.76;
+    this._encoding = false;
+  }
+
+  get mode() {
+    return this._mode;
+  }
+
+  get facingMode() {
+    return this._facingMode;
+  }
+
+  get isActive() {
+    return Boolean(this.stream && this._mode);
+  }
+
+  async startCamera(videoEl, facingMode = this._facingMode) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Camera API is not available in this browser.");
+    }
+    this.stop({ silent: true });
+    this._facingMode = facingMode === "user" ? "user" : "environment";
+    this._mode = "camera";
+    this._maxDimension = 768;
+    this._quality = 0.76;
+
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: this._facingMode },
+          width: { ideal: 960 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+    } catch (err) {
+      this._mode = null;
+      throw err;
+    }
+
+    await this._attachAndStartLoop(videoEl);
+  }
+
+  async startScreenShare(videoEl) {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      throw new Error(
+        "Screen Share is not supported in this browser — use Live Camera instead!"
+      );
+    }
+    this.stop({ silent: true });
+    this._mode = "screen";
+    this._maxDimension = 1024;
+    this._quality = 0.78;
+
+    try {
+      this.stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 5, max: 15 },
+        },
+        audio: false,
+      });
+    } catch (err) {
+      this._mode = null;
+      throw err;
+    }
+
+    await this._attachAndStartLoop(videoEl);
+  }
+
+  async _attachAndStartLoop(videoEl) {
+    this.videoEl = videoEl;
+    if (!this.stream || !this.videoEl) return;
+
+    const videoTrack = this.stream.getVideoTracks()[0];
+    if (videoTrack) {
+      videoTrack.addEventListener("ended", () => {
+        const prevMode = this._mode;
+        this.stop({ silent: true });
+        if (prevMode) {
+          this.onEnded(prevMode);
+        }
+      });
+    }
+
+    this.videoEl.srcObject = this.stream;
+    await new Promise((resolve) => {
+      if (this.videoEl.readyState >= 1) {
+        resolve();
+        return;
+      }
+      const onMeta = () => {
+        this.videoEl?.removeEventListener("loadedmetadata", onMeta);
+        resolve();
+      };
+      this.videoEl.addEventListener("loadedmetadata", onMeta);
+    });
+
+    try {
+      await this.videoEl.play();
+    } catch {
+      // Autoplay might settle cleanly on user-gesture context
+    }
+
+    // Capture an immediate frame shortly after stream stabilizes, then 1 FPS
+    this._initialTimer = setTimeout(() => this._captureFrame(), 350);
+    this._timer = setInterval(() => this._captureFrame(), 1000);
+  }
+
+  _captureFrame() {
+    if (!this.stream || !this.videoEl || this._encoding) return;
+    const vw = this.videoEl.videoWidth || 0;
+    const vh = this.videoEl.videoHeight || 0;
+    if (vw === 0 || vh === 0) return;
+
+    this._encoding = true;
+    try {
+      const scale = Math.min(1, this._maxDimension / Math.max(vw, vh));
+      const tw = Math.max(16, Math.round(vw * scale));
+      const th = Math.max(16, Math.round(vh * scale));
+      if (this.canvas.width !== tw || this.canvas.height !== th) {
+        this.canvas.width = tw;
+        this.canvas.height = th;
+      }
+      this.ctx.drawImage(this.videoEl, 0, 0, tw, th);
+      const dataUrl = this.canvas.toDataURL("image/jpeg", this._quality);
+      const commaIdx = dataUrl.indexOf(",");
+      if (commaIdx !== -1) {
+        const base64Jpeg = dataUrl.slice(commaIdx + 1);
+        this.onFrame(base64Jpeg, this._mode);
+      }
+    } catch (err) {
+      this.onError(err);
+    } finally {
+      this._encoding = false;
+    }
+  }
+
+  stop({ silent = false } = {}) {
+    const prevMode = this._mode;
+    if (this._initialTimer) {
+      clearTimeout(this._initialTimer);
+      this._initialTimer = null;
+    }
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
+    if (this.stream) {
+      for (const track of this.stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track stop errors
+        }
+      }
+      this.stream = null;
+    }
+    if (this.videoEl) {
+      try {
+        this.videoEl.srcObject = null;
+      } catch {
+        // Ignore
+      }
+    }
+    this._mode = null;
+    this._encoding = false;
+    if (!silent && prevMode) {
+      this.onEnded(prevMode);
+    }
+  }
 }

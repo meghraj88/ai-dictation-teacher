@@ -2,6 +2,7 @@ import {
   AudioPlayer,
   AudioStreamer,
   GeminiLiveClient,
+  LiveVideoStreamer,
   MODEL_CATALOG,
   createSharedAudioContext,
   extractNotesFromImageBase64,
@@ -44,6 +45,7 @@ Its main functions include process management, memory allocation, file system ha
 const el = {
   statusPill: document.getElementById("statusPill"),
   statusText: document.getElementById("statusText"),
+  installAppBtn: document.getElementById("installAppBtn"),
   activeModelChip: document.getElementById("activeModelChip"),
   wakeLockChip: document.getElementById("wakeLockChip"),
   audioRouteChip: document.getElementById("audioRouteChip"),
@@ -72,6 +74,15 @@ const el = {
   muteMicBtn: document.getElementById("muteMicBtn"),
   micOnIcon: document.getElementById("micOnIcon"),
   micOffIcon: document.getElementById("micOffIcon"),
+  cameraStreamBtn: document.getElementById("cameraStreamBtn"),
+  cameraStreamLabel: document.getElementById("cameraStreamLabel"),
+  flipCameraBtn: document.getElementById("flipCameraBtn"),
+  screenShareBtn: document.getElementById("screenShareBtn"),
+  screenShareLabel: document.getElementById("screenShareLabel"),
+  videoPreviewCard: document.getElementById("videoPreviewCard"),
+  videoLiveBadge: document.getElementById("videoLiveBadge"),
+  stopVideoBtn: document.getElementById("stopVideoBtn"),
+  liveVideoPreview: document.getElementById("liveVideoPreview"),
   currentPhraseText: document.getElementById("currentPhraseText"),
   transcriptFeed: document.getElementById("transcriptFeed"),
   clearCaptionsBtn: document.getElementById("clearCaptionsBtn"),
@@ -139,12 +150,16 @@ const state = {
   currentPhraseIndex: 0,
   savedChapters: [],
   activeChapterId: null,
+  videoMode: null, // "camera" | "screen" | null
+  cameraFacing: "environment",
 };
 
 let client = null;
 let sharedAudioContext = null;
 let audioStreamer = null;
 let audioPlayer = null;
+let liveVideoStreamer = null;
+let deferredInstallPrompt = null;
 let wakeLockSentinel = null;
 let visualizerPhase = 0;
 
@@ -401,8 +416,10 @@ function showSessionError(msg) {
 function updatePacketStats() {
   const sent = client ? client.totalAudioChunksSent : 0;
   const recv = client ? client.totalAudioChunksReceived : 0;
+  const frames = client ? client.totalVideoFramesSent || 0 : 0;
   const ctxState = sharedAudioContext ? sharedAudioContext.state : "idle";
-  el.pktStats.textContent = `Mic sent: ${sent} • Audio recv: ${recv} (${ctxState})`;
+  const framePart = frames > 0 || state.videoMode ? ` • Frames: ${frames}` : "";
+  el.pktStats.textContent = `Mic sent: ${sent} • Audio recv: ${recv}${framePart} (${ctxState})`;
 }
 
 function updateControlsEnabled() {
@@ -411,6 +428,8 @@ function updateControlsEnabled() {
     MODEL_CATALOG[state.model]?.supportsClientContent !== false;
 
   el.muteMicBtn.disabled = !live;
+  el.cameraStreamBtn.disabled = !live;
+  el.screenShareBtn.disabled = !live;
   el.sendNotesBtn.disabled = !live || !supportsClientText;
   el.btnRepeatLast.disabled = !live || !supportsClientText;
   el.btnSlower.disabled = !live || !supportsClientText;
@@ -420,6 +439,20 @@ function updateControlsEnabled() {
   el.btnPreviousLine.disabled = !live || !supportsClientText;
   el.askTeacherInput.disabled = !live || !supportsClientText;
   el.askTeacherBtn.disabled = !live || !supportsClientText;
+
+  const camActive = live && state.videoMode === "camera";
+  const screenActive = live && state.videoMode === "screen";
+  el.cameraStreamBtn.classList.toggle("is-active", camActive);
+  el.cameraStreamLabel.textContent = camActive ? "Stop Camera" : "Live Camera";
+  el.flipCameraBtn.hidden = !camActive;
+  el.screenShareBtn.classList.toggle("is-active", screenActive);
+  el.screenShareLabel.textContent = screenActive ? "Stop Share" : "Share Screen";
+  el.videoPreviewCard.hidden = !live || !state.videoMode;
+  el.videoLiveBadge.textContent = camActive
+    ? `LIVE CAMERA (${state.cameraFacing === "user" ? "FRONT" : "REAR"}) • 1 FPS`
+    : screenActive
+      ? "SCREEN SHARE • 1 FPS"
+      : "";
 
   el.sessionToggleBtn.classList.toggle("is-live", live);
   el.sessionToggleLabel.textContent = state.isConnecting
@@ -1007,6 +1040,7 @@ async function startSession() {
 
 function teardownSession(closeSocket = true, preserveReconnect = false) {
   stopVoiceCommandAssist();
+  stopLiveVideo(true);
   if (!preserveReconnect) {
     releaseWakeLock();
   }
@@ -1032,6 +1066,93 @@ function teardownSession(closeSocket = true, preserveReconnect = false) {
   finalizeOpenTranscripts();
   updateControlsEnabled();
   updateVisualizerActivity();
+}
+
+// -------------------- Live Camera & Screen Share --------------------
+function ensureLiveVideoStreamer() {
+  if (!liveVideoStreamer) {
+    liveVideoStreamer = new LiveVideoStreamer({
+      onFrame: (base64Jpeg) => {
+        if (client && client.connected && client.setupComplete) {
+          client.sendVideoFrame(base64Jpeg, "image/jpeg");
+          updatePacketStats();
+        }
+      },
+      onEnded: (endedMode) => {
+        state.videoMode = null;
+        updateControlsEnabled();
+        updatePacketStats();
+        showToast(
+          endedMode === "screen" ? "Screen share stopped." : "Live camera stopped."
+        );
+      },
+      onError: (err) => {
+        console.error("Live video frame error:", err);
+      },
+    });
+  }
+  return liveVideoStreamer;
+}
+
+function stopLiveVideo(silent = false) {
+  if (liveVideoStreamer) {
+    liveVideoStreamer.stop({ silent });
+  }
+  state.videoMode = null;
+  if (!silent) {
+    updateControlsEnabled();
+    updatePacketStats();
+  }
+}
+
+async function startLiveCamera(facingMode = state.cameraFacing) {
+  if (!state.isConnected) {
+    showToast("Start the dictation session first.", true);
+    return;
+  }
+  const streamer = ensureLiveVideoStreamer();
+  state.cameraFacing = facingMode === "user" ? "user" : "environment";
+  try {
+    await streamer.startCamera(el.liveVideoPreview, state.cameraFacing);
+    state.videoMode = "camera";
+    updateControlsEnabled();
+    updatePacketStats();
+    showToast("Live Camera active — show your notebook or book to Teacher!");
+  } catch (err) {
+    state.videoMode = null;
+    updateControlsEnabled();
+    showToast(err?.message || "Could not access camera.", true);
+  }
+}
+
+async function startLiveScreenShare() {
+  if (!state.isConnected) {
+    showToast("Start the dictation session first.", true);
+    return;
+  }
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    showToast(
+      "Screen Share is not supported in this browser — use Live Camera instead!",
+      true
+    );
+    return;
+  }
+  const streamer = ensureLiveVideoStreamer();
+  try {
+    await streamer.startScreenShare(el.liveVideoPreview);
+    state.videoMode = "screen";
+    updateControlsEnabled();
+    updatePacketStats();
+    showToast("Screen Share active — Teacher can now read your shared screen!");
+  } catch (err) {
+    state.videoMode = null;
+    updateControlsEnabled();
+    if (err?.name !== "AbortError" && err?.name !== "NotAllowedError") {
+      showToast(err?.message || "Could not start screen share.", true);
+    } else {
+      showToast("Screen share cancelled.");
+    }
+  }
 }
 
 // -------------------- Camera Photo OCR --------------------
@@ -1581,8 +1702,69 @@ window.addEventListener("hashchange", () => {
   applySharedChapterFromUrl();
 });
 
+// Live Camera, Screen Share & PWA Install Events
+el.cameraStreamBtn.addEventListener("click", () => {
+  if (state.videoMode === "camera") {
+    stopLiveVideo(false);
+  } else {
+    startLiveCamera(state.cameraFacing);
+  }
+});
+
+el.flipCameraBtn.addEventListener("click", () => {
+  if (state.videoMode !== "camera") return;
+  const nextFacing = state.cameraFacing === "environment" ? "user" : "environment";
+  startLiveCamera(nextFacing);
+});
+
+el.screenShareBtn.addEventListener("click", () => {
+  if (state.videoMode === "screen") {
+    stopLiveVideo(false);
+  } else {
+    startLiveScreenShare();
+  }
+});
+
+el.stopVideoBtn.addEventListener("click", () => {
+  stopLiveVideo(false);
+});
+
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  el.installAppBtn.hidden = false;
+});
+
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+  el.installAppBtn.hidden = true;
+  showToast("AI Dictation Teacher installed as an app!");
+});
+
+el.installAppBtn.addEventListener("click", async () => {
+  if (!deferredInstallPrompt) return;
+  deferredInstallPrompt.prompt();
+  try {
+    await deferredInstallPrompt.userChoice;
+  } catch {
+    // Ignore cancel
+  }
+  deferredInstallPrompt = null;
+  el.installAppBtn.hidden = true;
+});
+
+function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch((err) => {
+      console.warn("Service worker registration skipped:", err);
+    });
+  });
+}
+
 // -------------------- Init --------------------
 function init() {
+  registerServiceWorker();
   loadSavedChapters();
   const loadedFromLink = applySharedChapterFromUrl();
   if (!loadedFromLink) {
